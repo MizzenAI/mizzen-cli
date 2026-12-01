@@ -14,6 +14,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".pdf": "application/pdf",
 }
 
+const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000
+
 export type MediaRef = { url: string; name: string; type: "image" | "video" | "pdf" }
 
 export function mediaContentType(path: string): string {
@@ -35,6 +37,7 @@ export async function uploadMediaFile(slug: string, path: string): Promise<Media
   const contentType = mediaContentType(path)
   const name = basename(path)
   const body = readFileSync(path)
+  if (body.length === 0) throw new Error(`File is empty: ${path}`)
   const signed = await getClient().post<{ uploadUrl: string; publicUrl: string }>(
     `/interviews/${slug}/media/sign-upload`,
     { filename: name, contentType },
@@ -43,6 +46,7 @@ export async function uploadMediaFile(slug: string, path: string): Promise<Media
     method: "PUT",
     headers: { "Content-Type": contentType },
     body,
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
   })
   if (!response.ok) {
     throw new Error(`Upload failed for ${name}: HTTP ${response.status}`)

@@ -24,7 +24,7 @@ export function registerWalletCommand(program: Command): void {
           ["赠送到期", data.bonus_expires_at ?? "-"],
         ])
       } catch (err) {
-        if (err instanceof ApiError && err.status === 403) {
+        if (err instanceof ApiError && err.errorCode === "api_scope_missing") {
           process.stderr.write("This API key lacks the billing:read scope. Create a key with billing access.\n")
         }
         handleError(err)

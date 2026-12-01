@@ -117,6 +117,22 @@ describe("outline authoring commands", () => {
     })
   })
 
+  test("question update validates before uploading attachments", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
+    const file = join(dir, "a.png")
+    writeFileSync(file, Buffer.from([1]))
+    const outline = {
+      outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
+        items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "multiple_choice", text: "Pick" }] }],
+    }
+    responses.push({ body: outline })
+    await expect(
+      run("outline", "question", "update", "s1", "q1", "--follow-up", "light", "--attach", file),
+    ).rejects.toThrow("exit:1")
+    expect(calls).toHaveLength(1)
+    expect(path(calls[0])).toBe("/open/v1/interviews/s1/outline")
+  })
+
   test("section add/update send instruction and planned minutes", async () => {
     responses.push({ body: {} }, { body: {} })
     await run("outline", "section", "add", "s1", "-t", "热身", "--instruction", "简短", "--planned-minutes", "10")
@@ -186,9 +202,35 @@ describe("interview lifecycle, collaboration link and credits", () => {
   })
 
   test("collab set explains the first-time 409", async () => {
-    responses.push({ status: 409, body: { detail: { error_code: "COLLABORATION_LINK_NOT_CONFIGURED" } } })
+    responses.push({
+      status: 409,
+      body: { error: { code: 409, type: "http_error", error_code: "COLLABORATION_LINK_NOT_CONFIGURED" } },
+    })
     await expect(run("interview", "collab", "set", "s1", "--permission", "edit")).rejects.toThrow("exit:1")
     expect(stderr).toContain("--enable")
+  })
+
+  test("collab set does not suggest --enable for a revoked link", async () => {
+    responses.push({ status: 409, body: { error: { code: 409, type: "http_error", error_code: "ACCESS_REVOKED" } } })
+    await expect(run("interview", "collab", "set", "s1", "--disable")).rejects.toThrow("exit:1")
+    expect(stderr).not.toContain("--enable the first time")
+  })
+
+  test("create keeps --config modes unless flags are passed; language keys are rejected", async () => {
+    responses.push({ body: { slug: "n1", title: "T", status: "draft" } }, { body: { slug: "n2", title: "T", status: "draft" } })
+    await run("interview", "create", "-t", "T", "--config", '{"interviewMode":"text","talkMode":"auto"}')
+    await run("interview", "create", "-t", "T", "--config", '{"interviewMode":"text"}', "--mode", "video")
+    expect((calls[0]?.body as any).config).toMatchObject({ interviewMode: "text", talkMode: "auto" })
+    expect((calls[1]?.body as any).config).toMatchObject({ interviewMode: "video", talkMode: "manual" })
+    await expect(run("interview", "update", "s1", "--config", '{"availableLanguages":["en"]}')).rejects.toThrow("exit:1")
+    expect(calls).toHaveLength(2)
+  })
+
+  test("update --tts toggles the TTS object given in --config", async () => {
+    responses.push({ body: { slug: "s1", title: "T", status: "draft" } })
+    await run("interview", "update", "s1", "--config", '{"tts":{"voice":"nova"}}', "--tts")
+    expect(calls).toHaveLength(1)
+    expect((calls[0]?.body as any).config).toEqual({ tts: { voice: "nova", enabled: true } })
   })
 
   test("collab set rejects empty or conflicting flags without a request", async () => {
@@ -209,8 +251,13 @@ describe("interview lifecycle, collaboration link and credits", () => {
     expect(path(calls[0])).toBe("/open/v1/wallet")
     expect(stdout).toContain("1,000")
 
-    responses.push({ status: 403, body: { detail: "forbidden" } })
+    responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "api_scope_missing" } } })
     await expect(run("credits")).rejects.toThrow("exit:1")
     expect(stderr).toContain("billing:read")
+
+    stderr = ""
+    responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "workspace_suspended" } } })
+    await expect(run("credits")).rejects.toThrow("exit:1")
+    expect(stderr).not.toContain("billing:read")
   })
 })

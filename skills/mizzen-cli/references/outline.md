@@ -267,6 +267,12 @@ mizzen-cli outline question reorder <slug> <section-id> <uuid1> <uuid2> <uuid3>
 
 `conditionalLogic` 会引用其他题目和选项的 ID，所以**先建好全部题目，再用 `question update --logic` 写入**。规则和条件的 `id` 可省略，由服务端生成 UUID。写入时与网页编辑器使用同一套校验，引用不存在的题目或选项会返回 400。
 
+新建项目默认使用 V2 条件协议，规则如下（不满足会返回 400）：
+
+- **分支到某题**：不要用 `jump` 指向题目，而是在目标题上写 `showIf`（条件不满足时该题被跳过）。
+- `jump` 的 `targetItemId` 只能是 `__END_INTERVIEW__`（结束访谈）或 `__SCREEN_OUT__`（甄别淘汰）。
+- 每题最多 1 条 `showIf` 规则；`selected_option_ids` 仅支持 `contains_any` / `contains_none`，且 `values` 只放 1 个选项 ID。
+
 ```bash
 # 只有 Q1 选了选项 A 才显示本题（hard = 按结构化答案确定性判断）
 mizzen-cli outline question update <slug> <question-id> --logic '{
@@ -276,8 +282,8 @@ mizzen-cli outline question update <slug> <question-id> --logic '{
     "selector": "selected_option_ids", "operator": "contains_any", "values": ["<option-a-id>"]
   }]}}]
 }'
-# 跳题：答完本题后按条件跳到目标题
-mizzen-cli outline question update <slug> <question-id> --logic '{"executionMode":"hard","jump":[{"condition":{...},"targetItemId":"<target-id>"}]}'
+# 提前结束 / 甄别淘汰：答完本题满足条件时结束访谈
+mizzen-cli outline question update <slug> <question-id> --logic '{"executionMode":"hard","jump":[{"condition":{...},"targetItemId":"__END_INTERVIEW__"}]}'
 # 清空条件逻辑
 mizzen-cli outline question update <slug> <question-id> --clear-logic
 # 查看已写入的逻辑

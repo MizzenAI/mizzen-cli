@@ -267,11 +267,6 @@ async function getQuestionOptions(slug: string, questionId: string): Promise<Stu
   return findQuestionOptions(outline, questionId)
 }
 
-async function getQuestionType(slug: string, questionId: string): Promise<string> {
-  const outline = await getClient().get<OutlineResponse>(`/interviews/${slug}/outline`)
-  return resolveQuestionType(findQuestion(outline, questionId))
-}
-
 async function saveQuestionOptions(slug: string, questionId: string, options: StudyGuideOption[]): Promise<unknown> {
   return getClient().patch(`/interviews/${slug}/questions/${questionId}`, { options })
 }
@@ -566,29 +561,29 @@ export function registerOutlineCommand(program: Command): void {
           if (opts.clearLogic) body["conditionalLogic"] = null
         }
 
-        const needsCurrent = (!opts.payload && body["scaleConfig"] !== undefined) || Boolean(opts.attach?.length)
-        if (needsCurrent) {
-          const current = findQuestion(
-            await client.get<OutlineResponse>(`/interviews/${slug}/outline`),
-            questionId,
-          )
-          if (!opts.payload && body["scaleConfig"]) {
-            body["scaleConfig"] = mergeScaleValueLabels(
-              body["scaleConfig"] as Record<string, unknown>,
-              current.scaleConfig,
-            )
-          }
-          if (opts.attach?.length) {
-            const base = Array.isArray(body["media"]) ? body["media"] : (current.media ?? [])
-            body["media"] = [...base, ...(await uploadMediaFiles(slug, opts.attach))]
-          }
-        }
+        const needsFollowUpCheck = Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")
+        const needsScaleMerge = !opts.payload && body["scaleConfig"] !== undefined
+        const needsCurrent = needsFollowUpCheck || needsScaleMerge || Boolean(opts.attach?.length)
+        const current = needsCurrent
+          ? findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
+          : undefined
 
-        if (Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")) {
+        // Validate everything before uploading, so a rejected update leaves no orphan files.
+        if (needsFollowUpCheck) {
           const currentQuestionType = typeof body["questionType"] === "string"
             ? body["questionType"]
-            : await getQuestionType(slug, questionId)
+            : resolveQuestionType(current!)
           assertFollowUpSupported(body, currentQuestionType)
+        }
+        if (needsScaleMerge) {
+          body["scaleConfig"] = mergeScaleValueLabels(
+            body["scaleConfig"] as Record<string, unknown>,
+            current!.scaleConfig,
+          )
+        }
+        if (opts.attach?.length) {
+          const base = Array.isArray(body["media"]) ? body["media"] : (current!.media ?? [])
+          body["media"] = [...base, ...(await uploadMediaFiles(slug, opts.attach))]
         }
 
         const data = await client.patch(

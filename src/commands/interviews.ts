@@ -70,6 +70,20 @@ export function parseConfigJson(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>
 }
 
+const CONFIG_KEYS_WITH_FLAGS = ["availableLanguages", "enableTranslations", "userLanguage"]
+
+/** Merge --config under explicit flags; language keys must use their dedicated flags. */
+export function mergeInterviewConfig(
+  rawConfig: Record<string, unknown>,
+  flagConfig: Record<string, unknown>,
+): Record<string, unknown> {
+  const reserved = CONFIG_KEYS_WITH_FLAGS.filter((key) => Object.hasOwn(rawConfig, key))
+  if (reserved.length > 0) {
+    throw new Error(`--config cannot set ${reserved.join(", ")}; use --available-languages / --language`)
+  }
+  return { ...rawConfig, ...flagConfig }
+}
+
 export function parseResearchMode(raw: string): "idi" | "fgd" {
   if (raw !== "idi" && raw !== "fgd") throw new Error("--research-mode must be idi or fgd")
   return raw
@@ -203,8 +217,8 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--source-language <lang>", "Pin the source language (manual mode)")
     .option("--auto-source-language", "Use automatic source language detection")
     .option("--available-languages <list>", "Comma-separated translation languages (e.g. zh,en,ja). Same set as --language")
-    .option("--mode <mode>", "Interview mode: audio, video, video_screen, text", "audio")
-    .option("--talk-mode <mode>", "Talk mode: manual (push-to-talk), auto (voice-activated)", "manual")
+    .option("--mode <mode>", "Interview mode: audio, video, video_screen, text (default: audio)")
+    .option("--talk-mode <mode>", "Talk mode: manual (push-to-talk), auto (voice-activated) (default: manual)")
     .option("--tts", "Enable AI text-to-speech")
     .option("--no-allow-anonymous", "Require respondent login")
     .option("--research-mode <mode>", "Research mode: idi (1-on-1) or fgd (focus group)")
@@ -213,7 +227,7 @@ export function registerInterviewsCommand(program: Command): void {
       title: string; externalTitle?: string; description?: string; background?: string;
       goal?: string; welcome?: string; closing?: string; language: string;
       availableLanguages?: string; sourceLanguage?: string; autoSourceLanguage?: boolean;
-      mode: string; talkMode: string; tts?: boolean; allowAnonymous: boolean;
+      mode?: string; talkMode?: string; tts?: boolean; allowAnonymous: boolean;
       researchMode?: string; config?: string
     }) => {
       try {
@@ -223,9 +237,14 @@ export function registerInterviewsCommand(program: Command): void {
           title: opts.title,
           userLanguage: opts.language,
           allowAnonymous: opts.allowAnonymous,
+          // Defaults < --config < explicit flags.
           config: {
-            ...(opts.config ? parseConfigJson(opts.config) : {}),
-            ...buildInterviewConfig(opts),
+            interviewMode: "audio",
+            talkMode: "manual",
+            ...mergeInterviewConfig(
+              opts.config ? parseConfigJson(opts.config) : {},
+              buildInterviewConfig(opts),
+            ),
           },
         }
         if (opts.researchMode) body["research_mode"] = parseResearchMode(opts.researchMode)
@@ -300,10 +319,13 @@ export function registerInterviewsCommand(program: Command): void {
         if (opts.researchMode) body["research_mode"] = parseResearchMode(opts.researchMode)
         const rawConfig = opts.config ? parseConfigJson(opts.config) : {}
         if (opts.mode || opts.talkMode || opts.tts !== undefined || opts.config) {
+          // --tts toggles `enabled` on top of the TTS object from --config, else the stored one.
           const currentTts = opts.tts === undefined
             ? undefined
-            : (await client.get<Interview>(`/interviews/${slug}`)).config.tts
-          body["config"] = { ...rawConfig, ...buildInterviewConfig(opts, currentTts) }
+            : Object.hasOwn(rawConfig, "tts")
+              ? rawConfig["tts"] as Interview["config"]["tts"]
+              : (await client.get<Interview>(`/interviews/${slug}`)).config.tts
+          body["config"] = mergeInterviewConfig(rawConfig, buildInterviewConfig(opts, currentTts))
         }
 
         const data = await client.put<Interview>(`/interviews/${slug}`, body)
@@ -590,7 +612,7 @@ function registerCollaborationLinkCommand(interviews: Command): void {
           success("Collaboration link updated")
           printCollaborationLink(link)
         } catch (err) {
-          if (err instanceof ApiError && err.status === 409 && body["enabled"] !== true) {
+          if (err instanceof ApiError && err.errorCode === "COLLABORATION_LINK_NOT_CONFIGURED") {
             process.stderr.write("The collaboration link is not enabled yet: run with --enable the first time.\n")
           }
           throw err
