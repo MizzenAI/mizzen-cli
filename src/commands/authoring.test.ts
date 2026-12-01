@@ -158,7 +158,7 @@ describe("interview lifecycle, collaboration link and credits", () => {
     await run("interview", "translate", "s1", "en")
     expect(calls.map((c) => [c.method, path(c), c.body])).toEqual([
       ["POST", "/open/v1/interviews/s1/duplicate", undefined],
-      ["POST", "/open/v1/interviews/s1/pause", undefined],
+      ["PATCH", "/open/v1/interviews/s1/pause", undefined],
       ["POST", "/open/v1/interviews/s1/languages/en/fill", { mode: "missing" }],
     ])
     expect(stdout).toContain("copy")
@@ -183,6 +183,12 @@ describe("interview lifecycle, collaboration link and credits", () => {
     expect(calls[0]?.body).toEqual({ enabled: true, permission: "edit" })
     expect(stdout).toContain("join?ct=x")
     expect(stdout).toContain("可编辑")
+  })
+
+  test("collab set explains the first-time 409", async () => {
+    responses.push({ status: 409, body: { detail: { error_code: "COLLABORATION_LINK_NOT_CONFIGURED" } } })
+    await expect(run("interview", "collab", "set", "s1", "--permission", "edit")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("--enable")
   })
 
   test("collab set rejects empty or conflicting flags without a request", async () => {

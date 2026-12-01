@@ -502,7 +502,7 @@ export function registerInterviewsCommand(program: Command): void {
       .description(description)
       .action(async (slug: string) => {
         try {
-          const data = await getClient().post<{ status?: string }>(`/interviews/${slug}/${action}`)
+          const data = await getClient().patch<{ status?: string }>(`/interviews/${slug}/${action}`)
           success(`Interview ${slug} ${action}d`)
           if (data && typeof data.status === "string") printKeyValue([["Status", data.status]])
         } catch (err) {
@@ -585,9 +585,16 @@ function registerCollaborationLinkCommand(interviews: Command): void {
         if (opts.disable) body["enabled"] = false
         if (opts.permission) body["permission"] = parseCollabPermission(opts.permission)
         if (Object.keys(body).length === 0) throw new Error("Provide --enable, --disable or --permission")
-        const link = await getClient().put<CollaborationLink>(`/interviews/${slug}/collaboration-link`, body)
-        success("Collaboration link updated")
-        printCollaborationLink(link)
+        try {
+          const link = await getClient().put<CollaborationLink>(`/interviews/${slug}/collaboration-link`, body)
+          success("Collaboration link updated")
+          printCollaborationLink(link)
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409 && body["enabled"] !== true) {
+            process.stderr.write("The collaboration link is not enabled yet: run with --enable the first time.\n")
+          }
+          throw err
+        }
       } catch (err) {
         handleError(err)
       }
