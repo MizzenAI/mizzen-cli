@@ -30,7 +30,9 @@ export interface OutlineSection {
   id: string | null
   readableId: string | null
   sectionTitle: string
-  sectionType: "flat" | "screening"
+  sectionType: "flat" | "screening" | "concept"
+  sectionInstruction?: string
+  plannedMinutes?: number
   items: OutlineItem[]
 }
 
@@ -41,6 +43,9 @@ export interface OutlineItem {
   questionType: string | null
   text: string
   options?: StudyGuideOption[]
+  scaleConfig?: { minLabel: string; maxLabel: string; minValue: number; maxValue: number; valueLabels?: Record<string, string> }
+  media?: Array<{ url: string; name: string; type: string }>
+  conditionalLogic?: Record<string, unknown>
 }
 
 export interface StudyGuideOptionValue {
@@ -123,4 +128,23 @@ export interface InterviewLanguages {
     failed_targets?: Array<{ hash: string; scope: string }>
     job?: { status: string; done: number; total: number; failed_count: number; last_error_code?: string | null } | null
   }>
+}
+
+export interface WalletResponse {
+  credits: number
+  frozen_credits: number
+  available_credits: number
+  unbilled_credits: number
+  effective_credits: number
+  bonus_credits: number
+  bonus_expires_at: string | null
+  currency: string
+}
+
+export interface CollaborationLink {
+  configured: boolean
+  enabled: boolean
+  permission: "view" | "edit"
+  url: string | null
+  password: string | null
 }

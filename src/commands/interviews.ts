@@ -4,7 +4,13 @@ import { loadConfig } from "../config"
 import { colorStatus, formatDuration } from "../format"
 import { printData, printKeyValue, success } from "../output"
 import { handleError, translationDetails } from "../errors"
-import type { Interview, InterviewListResponse, InterviewStats, InterviewLanguages } from "../types/api"
+import type {
+  CollaborationLink,
+  Interview,
+  InterviewListResponse,
+  InterviewStats,
+  InterviewLanguages,
+} from "../types/api"
 
 function getSiteUrl(): string {
   return loadConfig().api.site_url.replace(/\/$/, "")
@@ -48,6 +54,25 @@ export function buildInterviewConfig(
     config["tts"] = { ...existingTts, enabled: opts.tts }
   }
   return config
+}
+
+/** Parse --config JSON (raw interview settings, e.g. avatar, advancedSettings). */
+export function parseConfigJson(raw: string): Record<string, unknown> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`Invalid --config JSON: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("--config must be a JSON object")
+  }
+  return parsed as Record<string, unknown>
+}
+
+export function parseResearchMode(raw: string): "idi" | "fgd" {
+  if (raw !== "idi" && raw !== "fgd") throw new Error("--research-mode must be idi or fgd")
+  return raw
 }
 
 type SourceLanguageOptions = { sourceLanguage?: string; autoSourceLanguage?: boolean }
@@ -182,11 +207,14 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--talk-mode <mode>", "Talk mode: manual (push-to-talk), auto (voice-activated)", "manual")
     .option("--tts", "Enable AI text-to-speech")
     .option("--no-allow-anonymous", "Require respondent login")
+    .option("--research-mode <mode>", "Research mode: idi (1-on-1) or fgd (focus group)")
+    .option("--config <json>", "Extra raw interview settings merged into config (top-level keys replace existing ones)")
     .action(async (opts: {
       title: string; externalTitle?: string; description?: string; background?: string;
       goal?: string; welcome?: string; closing?: string; language: string;
       availableLanguages?: string; sourceLanguage?: string; autoSourceLanguage?: boolean;
-      mode: string; talkMode: string; tts?: boolean; allowAnonymous: boolean
+      mode: string; talkMode: string; tts?: boolean; allowAnonymous: boolean;
+      researchMode?: string; config?: string
     }) => {
       try {
         const client = getClient()
@@ -195,8 +223,12 @@ export function registerInterviewsCommand(program: Command): void {
           title: opts.title,
           userLanguage: opts.language,
           allowAnonymous: opts.allowAnonymous,
-          config: buildInterviewConfig(opts),
+          config: {
+            ...(opts.config ? parseConfigJson(opts.config) : {}),
+            ...buildInterviewConfig(opts),
+          },
         }
+        if (opts.researchMode) body["research_mode"] = parseResearchMode(opts.researchMode)
         if (opts.externalTitle) body["externalTitle"] = opts.externalTitle
         if (opts.description) body["description"] = opts.description
         if (opts.background) body["background"] = opts.background
@@ -241,11 +273,14 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--no-tts", "Disable AI text-to-speech")
     .option("--allow-anonymous", "Allow anonymous respondents")
     .option("--no-allow-anonymous", "Require respondent login")
+    .option("--research-mode <mode>", "Research mode: idi or fgd")
+    .option("--config <json>", "Extra raw interview settings merged into config (top-level keys replace existing ones)")
     .action(async (slug: string, opts: {
       title?: string; externalTitle?: string; description?: string; background?: string;
       goal?: string; welcome?: string; closing?: string; language?: string;
       availableLanguages?: string; sourceLanguage?: string; autoSourceLanguage?: boolean;
-      mode?: string; talkMode?: string; tts?: boolean; allowAnonymous?: boolean
+      mode?: string; talkMode?: string; tts?: boolean; allowAnonymous?: boolean;
+      researchMode?: string; config?: string
     }) => {
       try {
         const client = getClient()
@@ -262,11 +297,13 @@ export function registerInterviewsCommand(program: Command): void {
         if (opts.availableLanguages) {
           body["availableLanguages"] = opts.availableLanguages.split(",").map(s => s.trim()).filter(Boolean)
         }
-        if (opts.mode || opts.talkMode || opts.tts !== undefined) {
+        if (opts.researchMode) body["research_mode"] = parseResearchMode(opts.researchMode)
+        const rawConfig = opts.config ? parseConfigJson(opts.config) : {}
+        if (opts.mode || opts.talkMode || opts.tts !== undefined || opts.config) {
           const currentTts = opts.tts === undefined
             ? undefined
             : (await client.get<Interview>(`/interviews/${slug}`)).config.tts
-          body["config"] = buildInterviewConfig(opts, currentTts)
+          body["config"] = { ...rawConfig, ...buildInterviewConfig(opts, currentTts) }
         }
 
         const data = await client.put<Interview>(`/interviews/${slug}`, body)
@@ -435,4 +472,137 @@ export function registerInterviewsCommand(program: Command): void {
       }
     })
 
+  interviews
+    .command("duplicate <slug>")
+    .description("Duplicate an interview (outline and settings) as a new draft")
+    .action(async (slug: string) => {
+      try {
+        const data = await getClient().post<{ slug: string; title: string; status: string }>(
+          `/interviews/${slug}/duplicate`,
+        )
+        success(`Interview duplicated: ${data.slug}`)
+        printKeyValue([
+          ["Slug", data.slug],
+          ["Title", data.title],
+          ["Status", data.status],
+          ["管理链接", getManageUrl(data.slug)],
+        ])
+      } catch (err) {
+        handleError(err)
+      }
+    })
+
+  for (const [action, description] of [
+    ["pause", "Pause an active interview (stop accepting new respondents)"],
+    ["resume", "Resume a paused interview"],
+    ["archive", "Archive an interview"],
+  ] as const) {
+    interviews
+      .command(`${action} <slug>`)
+      .description(description)
+      .action(async (slug: string) => {
+        try {
+          const data = await getClient().post<{ status?: string }>(`/interviews/${slug}/${action}`)
+          success(`Interview ${slug} ${action}d`)
+          if (data && typeof data.status === "string") printKeyValue([["Status", data.status]])
+        } catch (err) {
+          handleError(err)
+        }
+      })
+  }
+
+  interviews
+    .command("languages <slug>")
+    .description("Show translation status for each respondent language")
+    .action(async (slug: string) => {
+      try {
+        const state = await getClient().get<InterviewLanguages>(`/interviews/${slug}/languages`)
+        process.stdout.write((translationDetails(state) || "No translation languages configured") + "\n")
+      } catch (err) {
+        handleError(err)
+      }
+    })
+
+  interviews
+    .command("translate <slug> <locale>")
+    .description("Machine-translate missing (or all) segments for one language")
+    .option("--all", "Re-translate every segment, not only missing ones")
+    .action(async (slug: string, locale: string, opts: { all?: boolean }) => {
+      try {
+        await getClient().post(`/interviews/${slug}/languages/${locale}/fill`, {
+          mode: opts.all ? "all" : "missing",
+        })
+        success(`Translation queued for ${locale}. Check progress: mizzen-cli interview languages ${slug}`)
+      } catch (err) {
+        handleError(err)
+      }
+    })
+
+  registerCollaborationLinkCommand(interviews)
+}
+
+export function parseCollabPermission(raw: string): "view" | "edit" {
+  if (raw !== "view" && raw !== "edit") throw new Error("--permission must be view or edit")
+  return raw
+}
+
+function printCollaborationLink(link: CollaborationLink): void {
+  printKeyValue([
+    ["状态", link.configured ? (link.enabled ? "已开启" : "已关闭") : "未配置"],
+    ["权限", link.permission === "edit" ? "可编辑 (edit)" : "可查看 (view)"],
+    ["协作链接", link.url ?? "-"],
+    ["密码", link.password ?? "-"],
+  ])
+}
+
+function registerCollaborationLinkCommand(interviews: Command): void {
+  const collab = interviews
+    .command("collab")
+    .description("Invite collaborators by link + password (manage the project collaboration link)")
+
+  collab
+    .command("show <slug>")
+    .description("Show the collaboration link, permission and password")
+    .action(async (slug: string) => {
+      try {
+        printCollaborationLink(await getClient().get<CollaborationLink>(`/interviews/${slug}/collaboration-link`))
+      } catch (err) {
+        handleError(err)
+      }
+    })
+
+  collab
+    .command("set <slug>")
+    .description("Turn the link on/off and set what joiners can do (view or edit)")
+    .option("--enable", "Turn the collaboration link on (creates it on first use)")
+    .option("--disable", "Turn the collaboration link off")
+    .option("--permission <level>", "Permission for people who join: view or edit")
+    .action(async (slug: string, opts: { enable?: boolean; disable?: boolean; permission?: string }) => {
+      try {
+        if (opts.enable && opts.disable) throw new Error("--enable and --disable cannot be used together")
+        const body: Record<string, unknown> = {}
+        if (opts.enable) body["enabled"] = true
+        if (opts.disable) body["enabled"] = false
+        if (opts.permission) body["permission"] = parseCollabPermission(opts.permission)
+        if (Object.keys(body).length === 0) throw new Error("Provide --enable, --disable or --permission")
+        const link = await getClient().put<CollaborationLink>(`/interviews/${slug}/collaboration-link`, body)
+        success("Collaboration link updated")
+        printCollaborationLink(link)
+      } catch (err) {
+        handleError(err)
+      }
+    })
+
+  collab
+    .command("reset-password <slug>")
+    .description("Generate a new password (the link stays the same; the old password stops working)")
+    .action(async (slug: string) => {
+      try {
+        const link = await getClient().post<CollaborationLink>(`/interviews/${slug}/collaboration-link/password`)
+        success("Collaboration link password reset")
+        printCollaborationLink(link)
+      } catch (err) {
+        handleError(err)
+      }
+    })
 }

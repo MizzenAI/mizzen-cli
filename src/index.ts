@@ -10,6 +10,8 @@ import { registerInterviewsCommand } from "./commands/interviews"
 import { registerConversationsCommand } from "./commands/conversations"
 import { registerOutlineCommand } from "./commands/questions"
 import { registerInsightsCommand } from "./commands/insights"
+import { registerMediaCommand } from "./commands/media"
+import { registerWalletCommand } from "./commands/wallet"
 import { checkForUpdate, runUpdateWorkerIfRequested } from "./update-notifier"
 import { setUpdateNotice, updateWarningMessage, warning, wasUpdateNoticeIncluded } from "./output"
 
@@ -45,6 +47,8 @@ function createProgram(version: string): Command {
   registerOutlineCommand(program)
   registerConversationsCommand(program)
   registerInsightsCommand(program)
+  registerMediaCommand(program)
+  registerWalletCommand(program)
   registerConfigCommand(program)
 
   return program

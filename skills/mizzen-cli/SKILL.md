@@ -102,8 +102,10 @@ Interview (slug)
 
 | 命令 | Reference | 说明 |
 |------|-----------|------|
-| `interview create/get/list/update/delete/publish/share/stats` | [interview.md](references/interview.md) | 访谈创建、查看、修改、发布、分享 |
-| `outline show/section/question` | [outline.md](references/outline.md) | 大纲查看、板块管理、题目管理 |
+| `interview create/get/list/update/delete/publish/share/stats/duplicate/pause/resume/archive/languages/translate` | [interview.md](references/interview.md) | 访谈创建、查看、修改、发布、分享、复制、多语言 |
+| `interview collab show/set/reset-password` | [interview.md](references/interview.md#协作者邀请链接) | 协作者邀请链接与权限 |
+| `credits` | [interview.md](references/interview.md#积分余额) | 积分余额 |
+| `outline show/section/question`、`media upload` | [outline.md](references/outline.md) | 大纲查看、板块管理、题目管理、条件逻辑、素材上传 |
 | `conversation list/get/transcript/answers/export/hide/unhide` | [conversation.md](references/conversation.md) | 对话数据读取、导出及可见性管理 |
 | `insight get/generate` | [insight.md](references/insight.md) | 洞察报告获取与生成 |
 | `auth/config` | [auth-config.md](references/auth-config.md) | API Key 管理、CLI 配置 |
