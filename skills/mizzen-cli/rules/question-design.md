@@ -59,6 +59,7 @@ mizzen-cli outline question add <slug> <section-id> \
 - `scaleConfig` 必须同时包含 `minLabel`、`maxLabel`、`minValue`、`maxValue`
 - 最小值和最大值必须是 -100 到 100 的整数
 - 含首尾在内必须为 2–11 个刻度点，例如 1–5、0–10、-5–5
+- 逐分描述 `scaleConfig.valueLabels`（如 `{"2":"较差","3":"一般"}`，键须在首尾之间）仅 FGD 项目可用，通过 `--payload` 写入；用 `--min-value` 等参数改量表时，仍在新范围内的逐分描述会保留
 
 ```bash
 mizzen-cli outline question add <slug> <section-id> \

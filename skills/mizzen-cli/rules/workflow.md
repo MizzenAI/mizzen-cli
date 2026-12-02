@@ -152,6 +152,22 @@ mizzen-cli outline question add <slug> <section-id> \
 
 **重要：甄别题的 approve/reject 状态必须在创建时通过 `+/-` 前缀设置，不需要去网页操作。**
 
+### 6b：素材与条件逻辑（按需）
+
+```bash
+# 题干附件（图片 / 视频 / PDF）：自动签名上传并追加到 media
+mizzen-cli outline question add <slug> <section-id> --text "看完这张图你的第一感受？" --type open_ended --attach concept.png
+
+# 只上传拿 URL（例如做选项图片，再通过 --payload 写入 options[].image）
+mizzen-cli media upload <slug> option-a.png
+
+# 全部题目建好后再写条件逻辑：V2 下用目标题的 showIf 分支，jump 只能到结束/甄别退出
+mizzen-cli outline question update <slug> <target-question-id> \
+  --logic '{"showIf":[{"condition":{...}}]}'   # 完整结构见 references/outline.md
+```
+
+FGD 板块可用 `section add/update --instruction`、`--planned-minutes` 设置板块说明与计划时长。条件逻辑 JSON 结构见 `references/outline.md`。
+
 ## 第七步：验证大纲
 
 ```bash
