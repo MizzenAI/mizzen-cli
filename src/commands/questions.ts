@@ -7,6 +7,30 @@ import { uploadMediaFiles } from "./media"
 import type { OutlineItem, OutlineResponse, StudyGuideOption, StudyGuideOptionValue } from "../types/api"
 
 /**
+ * Upload attachments only after the question itself has been saved, so a server-side
+ * validation failure (logic references, options, type rules) never leaves orphan objects.
+ */
+async function attachAfterSave(
+  slug: string,
+  questionId: string,
+  baseMedia: unknown[],
+  files: string[],
+): Promise<unknown> {
+  try {
+    const uploaded = await uploadMediaFiles(slug, files)
+    return await getClient().patch(`/interviews/${slug}/questions/${questionId}`, {
+      media: [...baseMedia, ...uploaded],
+    })
+  } catch (err) {
+    if (err instanceof Error) {
+      err.message = `Question ${questionId} was saved, but attaching files failed: ${err.message}\n` +
+        `Retry with: mizzen-cli outline question update ${slug} ${questionId} --attach <files...>`
+    }
+    throw err
+  }
+}
+
+/**
  * Parse options string with +/- prefix for approve/reject status.
  * "+全职" → { text: "全职", status: "approve" }
  * "-学生" → { text: "学生", status: "reject" }
@@ -494,15 +518,17 @@ export function registerOutlineCommand(program: Command): void {
         }
 
         assertFollowUpSupported(body)
-        if (opts.attach?.length) {
-          const existing = Array.isArray(body["media"]) ? body["media"] : []
-          body["media"] = [...existing, ...(await uploadMediaFiles(slug, opts.attach))]
-        }
 
-        const data = await client.post(
+        let data = await client.post<{ question?: { id: string } }>(
           `/interviews/${slug}/sections/${sectionId}/questions`,
           withStableOptionIds(body),
         )
+        if (opts.attach?.length) {
+          const questionId = data.question?.id
+          if (!questionId) throw new Error("Question was created but the response has no question id; attach files with question update")
+          const existing = Array.isArray(body["media"]) ? body["media"] : []
+          data = (await attachAfterSave(slug, questionId, existing, opts.attach)) as typeof data
+        }
         success("Question added")
         printJsonDocument(data)
       } catch (err) {
@@ -581,15 +607,18 @@ export function registerOutlineCommand(program: Command): void {
             current!.scaleConfig,
           )
         }
+        let data: unknown
+        if (Object.keys(body).length > 0) {
+          data = await client.patch(
+            `/interviews/${slug}/questions/${questionId}`,
+            withStableOptionIds(body),
+          )
+        }
         if (opts.attach?.length) {
           const base = Array.isArray(body["media"]) ? body["media"] : (current!.media ?? [])
-          body["media"] = [...base, ...(await uploadMediaFiles(slug, opts.attach))]
+          data = await attachAfterSave(slug, questionId, base, opts.attach)
         }
-
-        const data = await client.patch(
-          `/interviews/${slug}/questions/${questionId}`,
-          withStableOptionIds(body),
-        )
+        if (data === undefined) throw new Error("Nothing to update")
         success("Question updated")
         printJsonDocument(data)
       } catch (err) {

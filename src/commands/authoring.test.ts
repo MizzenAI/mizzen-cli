@@ -141,24 +141,82 @@ describe("outline authoring commands", () => {
     expect(calls[1]?.body).toEqual({ sectionInstruction: null, plannedMinutes: null })
   })
 
-  test("question add --attach uploads via signed URL and appends media", async () => {
+  test("question add saves the question first, then uploads and attaches media", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
     const file = join(dir, "card.png")
     writeFileSync(file, Buffer.from([137, 80, 78, 71]))
     responses.push(
+      { body: { action: "created", question: { id: "q9", readableId: "Q9", text: "看图" } } },
       { body: { uploadUrl: "https://upload.example/put?sig=1", publicUrl: "https://cdn.example/card.png" } },
       { body: {} },
-      { body: { action: "created" } },
+      { body: { action: "updated" } },
     )
     await run("outline", "question", "add", "s1", "sec", "--text", "看图", "--follow-up", "light", "--attach", file)
-    expect(path(calls[0])).toBe("/open/v1/interviews/s1/media/sign-upload")
-    expect(calls[0]?.body).toEqual({ filename: "card.png", contentType: "image/png" })
-    expect(calls[1]?.method).toBe("PUT")
-    expect(calls[1]?.url).toBe("https://upload.example/put?sig=1")
-    expect(calls[1]?.contentType).toBe("image/png")
-    expect((calls[2]?.body as Record<string, unknown>)["media"]).toEqual([
-      { url: "https://cdn.example/card.png", name: "card.png", type: "image" },
-    ])
+    expect(path(calls[0])).toBe("/open/v1/interviews/s1/sections/sec/questions")
+    expect((calls[0]?.body as Record<string, unknown>)["media"]).toBeUndefined()
+    expect(path(calls[1])).toBe("/open/v1/interviews/s1/media/sign-upload")
+    expect(calls[1]?.body).toEqual({ filename: "card.png", contentType: "image/png" })
+    expect(calls[2]?.method).toBe("PUT")
+    expect(calls[2]?.url).toBe("https://upload.example/put?sig=1")
+    expect(calls[2]?.contentType).toBe("image/png")
+    expect(calls[3]?.method).toBe("PATCH")
+    expect(path(calls[3])).toBe("/open/v1/interviews/s1/questions/q9")
+    expect(calls[3]?.body).toEqual({
+      media: [{ url: "https://cdn.example/card.png", name: "card.png", type: "image" }],
+    })
+  })
+
+  test("question add rejected by the server uploads nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
+    const file = join(dir, "card.png")
+    writeFileSync(file, Buffer.from([137, 80, 78, 71]))
+    responses.push({ status: 400, body: { error: { code: 400, error_code: "INVALID_STRUCTURED_SHOW_IF_V2", message: "bad" } } })
+    await expect(
+      run("outline", "question", "add", "s1", "sec", "--text", "看图", "--logic", "{\"showIf\":[]}", "--attach", file),
+    ).rejects.toThrow("exit:1")
+    expect(calls).toHaveLength(1)
+    expect(path(calls[0])).toBe("/open/v1/interviews/s1/sections/sec/questions")
+  })
+
+  test("question update rejected by the server uploads nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
+    const file = join(dir, "a.png")
+    writeFileSync(file, Buffer.from([1]))
+    const outline = {
+      outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
+        items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "open_ended", text: "Why",
+          media: [{ url: "https://cdn.example/old.png", name: "old.png", type: "image" }] }] }],
+    }
+    responses.push({ body: outline }, { status: 400, body: { error: { code: 400, error_code: "INVALID_STRUCTURED_SHOW_IF_V2", message: "bad" } } })
+    await expect(
+      run("outline", "question", "update", "s1", "q1", "--logic", "{\"showIf\":[]}", "--attach", file),
+    ).rejects.toThrow("exit:1")
+    expect(calls.map((c) => c.method)).toEqual(["GET", "PATCH"])
+  })
+
+  test("question update --attach alone appends to existing media after upload", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
+    const file = join(dir, "b.pdf")
+    writeFileSync(file, Buffer.from([37, 80, 68, 70]))
+    const outline = {
+      outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
+        items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "open_ended", text: "Why",
+          media: [{ url: "https://cdn.example/old.png", name: "old.png", type: "image" }] }] }],
+    }
+    responses.push(
+      { body: outline },
+      { body: { uploadUrl: "https://upload.example/put?sig=2", publicUrl: "https://cdn.example/b.pdf" } },
+      { body: {} },
+      { body: { action: "updated" } },
+    )
+    await run("outline", "question", "update", "s1", "q1", "--attach", file)
+    expect(calls.map((c) => c.method)).toEqual(["GET", "POST", "PUT", "PATCH"])
+    expect(calls[3]?.body).toEqual({
+      media: [
+        { url: "https://cdn.example/old.png", name: "old.png", type: "image" },
+        { url: "https://cdn.example/b.pdf", name: "b.pdf", type: "pdf" },
+      ],
+    })
   })
 })
 
