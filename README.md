@@ -116,7 +116,7 @@ mizzen-cli insight generate <slug>
 
 | 类别 | 命令 |
 |------|------|
-| 📋 访谈管理 | `create`, `update`, `delete`, `publish`, `share`, `get`, `list`, `stats` |
+| 📋 访谈管理 | `create`, `update`, `delete`, `check`, `publish`, `share`, `get`, `list`, `stats` |
 | 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`, `question option add/update/delete/reorder` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
@@ -174,15 +174,17 @@ mizzen-cli interview update <slug> --source-language en
 mizzen-cli interview update <slug> --auto-source-language
 # 查看返回的原文语言及 auto / manual 模式
 mizzen-cli interview get <slug>
-# 默认补齐全部目标语言后原子发布
+# 默认直接执行服务端大纲校验，并补齐全部目标语言后原子发布
 mizzen-cli interview publish <slug>
+# 可选：发布前先运行 AI 质量检查（有 error 时中止）
+mizzen-cli interview publish <slug> --check
 # 严格模式：译文缺失就退出，不启动补齐
 mizzen-cli interview publish <slug> --no-auto-translate
 ```
 
 `--source-language` 和 `--auto-source-language` 互斥，同时使用会以退出码 1 终止。前者发送 `source_language`，由服务端固定为 manual 模式；后者发送 `source_language_mode: "auto"`。
 
-发布默认发送 `auto_translate: true`。后端返回 `TRANSLATIONS_IN_PROGRESS` 时，CLI 每 2 秒读取语言状态并展示进度，全部完整后再次发布。发布和轮询共用 10 分钟上限。超时后后台任务可能仍在运行，可重新执行发布命令。失败或仍缺段时，CLI 显示各语言缺失段数、任务错误和失败段落，并以退出码 1 终止。
+发布时服务端直接执行大纲可执行性校验（如排序题选项数量、不可达题目、空选项等）；不再强制要求先运行 AI Study Check，需要时可传 `--check` 或单独执行 `interview check`。发布默认发送 `auto_translate: true`。后端返回 `TRANSLATIONS_IN_PROGRESS` 时，CLI 每 2 秒读取语言状态并展示进度，全部完整后再次发布。发布和轮询共用 10 分钟上限。超时后后台任务可能仍在运行，可重新执行发布命令。失败或仍缺段时，CLI 显示各语言缺失段数、任务错误和失败段落，并以退出码 1 终止。
 
 `--no-auto-translate` 发送 `auto_translate: false`。收到 `TRANSLATIONS_INCOMPLETE` 时，CLI 显示各语言缺失段数并以退出码 1 终止。
 

@@ -31,6 +31,56 @@ export function translationDetails(details: unknown): string {
   return lines.join("\n")
 }
 
+export function publishValidationDetails(details: unknown): string {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return ""
+  const data = details as Record<string, unknown>
+  const lines: string[] = []
+
+  const readableId =
+    typeof data["readable_id"] === "string" && data["readable_id"]
+      ? data["readable_id"]
+      : typeof data["sourceReadableId"] === "string" && data["sourceReadableId"]
+        ? data["sourceReadableId"]
+        : undefined
+  const itemId =
+    typeof data["item_id"] === "string" && data["item_id"]
+      ? data["item_id"]
+      : typeof data["sourceItemId"] === "string" && data["sourceItemId"]
+        ? data["sourceItemId"]
+        : undefined
+  if (readableId || itemId) {
+    const parts = [readableId, itemId ? `id=${itemId}` : undefined].filter(Boolean)
+    lines.push(`Question: ${parts.join(" ")}`)
+  }
+
+  const ruleId = typeof data["rule_id"] === "string" && data["rule_id"] ? data["rule_id"] : undefined
+  const sourceIds = Array.isArray(data["source_ids"])
+    ? data["source_ids"].filter((s): s is string => typeof s === "string" && s.length > 0)
+    : []
+  if (ruleId || sourceIds.length > 0) {
+    const parts = [
+      ruleId ? `rule=${ruleId}` : undefined,
+      sourceIds.length > 0 ? `sources=${sourceIds.join(", ")}` : undefined,
+    ].filter(Boolean)
+    lines.push(`Condition: ${parts.join(" ")}`)
+  }
+
+  if (Array.isArray(data["errors"])) {
+    for (const item of data["errors"]) {
+      if (typeof item === "string" && item) {
+        lines.push(`- ${item}`)
+      } else if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>
+        const msg = typeof obj["message"] === "string" ? obj["message"] : JSON.stringify(item)
+        const path = typeof obj["path"] === "string" ? ` (at ${obj["path"]})` : ""
+        lines.push(`- ${msg}${path}`)
+      }
+    }
+  }
+
+  return lines.join("\n")
+}
+
 export function handleError(err: unknown): never {
   if (err instanceof ApiError) {
     if (err.status === 401) {
@@ -42,6 +92,8 @@ export function handleError(err: unknown): never {
     }
     const translations = translationDetails(err.details)
     if (translations) error(translations)
+    const validation = publishValidationDetails(err.details)
+    if (validation) error(validation)
   } else if (err instanceof Error) {
     error(err.message)
   } else {
