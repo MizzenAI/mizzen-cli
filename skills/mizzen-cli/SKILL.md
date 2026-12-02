@@ -102,7 +102,7 @@ Interview (slug)
 
 | 命令 | Reference | 说明 |
 |------|-----------|------|
-| `interview create/get/list/update/delete/publish/share/stats/duplicate/pause/resume/archive/languages/translate` | [interview.md](references/interview.md) | 访谈创建、查看、修改、发布、分享、复制、多语言 |
+| `interview create/get/list/update/delete/check/publish/share/stats/duplicate/pause/resume/archive/languages/translate` | [interview.md](references/interview.md) | 访谈创建、查看、修改、质量检查、发布、分享、复制、多语言 |
 | `interview collab show/set/reset-password` | [interview.md](references/interview.md#协作者邀请链接) | 协作者邀请链接与权限 |
 | `credits` | [interview.md](references/interview.md#积分余额) | 积分余额 |
 | `outline show/section/question`、`media upload` | [outline.md](references/outline.md) | 大纲查看、板块管理、题目管理、条件逻辑、素材上传 |
@@ -114,4 +114,4 @@ Interview (slug)
 
 普通创建保持原文语言自动识别。只有用户明确要求固定时，才给 `interview create` 或 `update` 传 `--source-language <lang>`。`--auto-source-language` 恢复自动识别，两者互斥。要求生成英文大纲不等于固定原文语言；`--language` 仍是研究者语言。
 
-获准发布后，`interview publish` 默认补齐全部目标语言，并展示进度；全部完整后再完成原子发布。`--no-auto-translate` 关闭自动补齐，有缺段就报错。失败或超过 10 分钟时命令以退出码 1 终止；超时后后台任务可能继续，重新执行发布可检查并收尾。详见 [interview.md](references/interview.md)。
+获准发布后，`interview publish` 直接由服务端校验大纲可执行性（不再强制先运行 AI Study Check；如需发布前先跑检查，可传 `--check` 或先执行 `interview check`），并默认补齐全部目标语言、展示进度，全部完整后完成原子发布。`--no-auto-translate` 关闭自动补齐，有缺段就报错。失败或超过 10 分钟时命令以退出码 1 终止；超时后后台任务可能继续，重新执行发布可检查并收尾。详见 [interview.md](references/interview.md)。

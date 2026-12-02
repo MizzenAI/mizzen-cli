@@ -177,35 +177,35 @@ mizzen-cli outline show <slug>
 
 ---
 
-**⚠️ 第八步到第十一步必须严格按顺序执行，不可跳步、不可合并：**
+**⚠️ 第八步到第十一步的执行约束：**
 
-**check → test → publish → share**
+**可选 check → 建议 test → 确认后 publish → share**
 
-1. 先 `check`，有问题先修
-2. 再让用户 `test`，确认体验没问题
-3. 用户确认后才 `publish`（禁止自作主张发布）
+1. 推荐先跑 `check` 辅助审阅大纲（非发布前置阻断，用户要求直接跳过时可跳过）
+2. 建议用户先 `test`，确认体验没问题
+3. 用户确认后才 `publish`（禁止自作主张发布；服务端会在发布时直接执行大纲可执行性硬校验）
 4. 发布成功后才 `share` 生成分享链接（draft 状态不能 share）
 
 ---
 
-## 第八步：质量检查（检查 → 修复 → 再检查循环）
+## 第八步：质量检查（推荐，可选）
 
 ```bash
 mizzen-cli interview check <slug>
 ```
 
-检查完成后，**必须向用户完整展示所有 issue**（error、warning、recommendation），不要省略或折叠。
+检查完成后，**向用户完整展示所有 issue**（error、warning、recommendation/suggestion），不要省略或折叠。
 
 **处理流程：**
-1. **有 error**：必须修复。向用户说明问题并建议修改方案，修改后重新运行 `check`
-2. **有 warning / recommendation**：向用户展示并建议修改，由用户决定是否修复。如果用户选择修改，修改后重新运行 `check`
-3. **全部处理完或用户确认跳过**：进入第九步
+1. **有 error**：向用户说明问题并建议优先修复，修改后可重新运行 `check`
+2. **有 warning / recommendation**：向用户展示并建议修改，由用户决定是否修复
+3. **处理完或用户确认跳过**：进入第九步
 
-这是一个循环：check → 展示问题 → 建议修改 → 用户确认修改 → 执行修改 → 再次 check → 直到用户满意。
+这是一个可选循环：check → 展示问题 → 建议修改 → 用户确认修改 → 执行修改 → 再次 check → 直到用户满意。
 
 ## 第九步：测试访谈
 
-质量检查通过后，强烈建议用户先去页面测试访谈效果。展示**预览链接**：
+大纲确认后，强烈建议用户先去页面测试访谈效果。展示**预览链接**：
 
 ```
 {site_url}/interview/{slug}/create/edit#questions
@@ -218,8 +218,11 @@ mizzen-cli interview check <slug>
 ## 第十步：发布
 
 ```bash
-# publish 内部会再次运行 check，有 error 会拒绝
+# 直接发布；服务端自动校验大纲可执行性（如排序题选项、不可达题目等）与译文完整性
 mizzen-cli interview publish <slug>
+
+# 如需发布前先执行一次 AI 质量检查（有 error 时中止）
+mizzen-cli interview publish <slug> --check
 ```
 
 ## 第十一步：生成分享链接

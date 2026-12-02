@@ -108,7 +108,7 @@ export async function publishInterviewAndWait(
   client: Pick<MizzenClient, "get" | "post">,
   slug: string,
   autoTranslate = true,
-  { timeoutMs = 600_000, pollIntervalMs = 2_000 } = {},
+  { timeoutMs = 600_000, pollIntervalMs = 2_000, skipCheck = true } = {},
 ): Promise<{ slug: string; status: string; published_at: string }> {
   const deadline = Date.now() + timeoutMs
   const remaining = () => {
@@ -116,9 +116,11 @@ export async function publishInterviewAndWait(
     if (ms <= 0) throw new Error("Translation wait timed out. Background jobs may continue. Run interview publish again to check and publish.")
     return Math.min(ms, 120_000)
   }
+  const payload: Record<string, unknown> = { auto_translate: autoTranslate }
+  if (skipCheck) payload["skip_check"] = true
   while (true) {
     try {
-      return await client.post(`/interviews/${slug}/publish`, { auto_translate: autoTranslate }, remaining())
+      return await client.post(`/interviews/${slug}/publish`, payload, remaining())
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 409 || err.code !== "TRANSLATIONS_IN_PROGRESS" || !autoTranslate) throw err
       process.stderr.write(`Translations in progress.\n${translationDetails(err.details)}\n`)
@@ -371,7 +373,9 @@ export function registerInterviewsCommand(program: Command): void {
 
         const errors = check.issues.filter(i => i.severity === "error")
         const warnings = check.issues.filter(i => i.severity === "warning")
-        const recommendations = check.issues.filter(i => i.severity === "recommendation")
+        const recommendations = check.issues.filter(
+          i => i.severity === "recommendation" || i.severity === "suggestion",
+        )
 
         if (errors.length > 0) {
           process.stdout.write(`\n✗ ${errors.length} error(s):\n`)
@@ -406,38 +410,41 @@ export function registerInterviewsCommand(program: Command): void {
 
   interviews
     .command("publish <slug>")
-    .description("Publish a draft interview")
+    .description("Publish a draft interview (validates outline execution rules on the server)")
+    .option("--check", "Run optional AI study check before publishing")
     .option("--no-auto-translate", "Fail if any translation is incomplete")
-    .action(async (slug: string, opts: { autoTranslate: boolean }) => {
+    .action(async (slug: string, opts: { check?: boolean; autoTranslate: boolean }) => {
       try {
         const client = getClient()
 
-        // Step 1: Run study check
-        process.stdout.write("Running study check... ")
-        const check = await client.post<{
-          success: boolean
-          cached: boolean
-          issues: Array<{ severity: string; short_description: string; issue_details: string }>
-          error_count: number
-          warning_count: number
-        }>(`/interviews/${slug}/check?language=zh`)
+        if (opts.check) {
+          process.stderr.write("Running study check... ")
+          const check = await client.post<{
+            success: boolean
+            cached: boolean
+            issues: Array<{ severity: string; short_description: string; issue_details: string }>
+            error_count: number
+            warning_count: number
+          }>(`/interviews/${slug}/check?language=zh`)
 
-        if (check.error_count > 0) {
-          process.stdout.write(`\n✗ Study check found ${check.error_count} error(s):\n`)
-          for (const issue of check.issues.filter(i => i.severity === "error")) {
-            process.stdout.write(`  • ${issue.short_description}\n`)
-            process.stdout.write(`    ${issue.issue_details}\n\n`)
+          if (check.error_count > 0) {
+            process.stderr.write(`\n✗ Study check found ${check.error_count} error(s):\n`)
+            for (const issue of check.issues.filter(i => i.severity === "error")) {
+              process.stderr.write(`  • ${issue.short_description}\n`)
+              process.stderr.write(`    ${issue.issue_details}\n\n`)
+            }
+            process.exit(1)
           }
-          process.exit(1)
+
+          const warnings = check.warning_count
+          process.stderr.write(
+            `✓ Passed${warnings > 0 ? ` (${warnings} warning${warnings > 1 ? "s" : ""})` : ""}\n`
+          )
         }
 
-        const warnings = check.warning_count
-        process.stdout.write(
-          `✓ Passed${warnings > 0 ? ` (${warnings} warning${warnings > 1 ? "s" : ""})` : ""}\n`
-        )
-
-        // Step 2: Publish
-        const published = await publishInterviewAndWait(client, slug, opts.autoTranslate)
+        const published = await publishInterviewAndWait(client, slug, opts.autoTranslate, {
+          skipCheck: !opts.check,
+        })
         success(`Interview ${slug} published`)
         printKeyValue([
           ["Status", published.status],

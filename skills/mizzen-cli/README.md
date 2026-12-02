@@ -75,7 +75,7 @@ Agent 会分步引导你完成整个过程 — 理解目标、设计大纲、确
 
 | 类别 | 命令 |
 |------|------|
-| 📋 访谈管理 | `create`, `update`, `delete`, `publish`, `share`, `get`, `list`, `stats`, `duplicate`, `pause`, `resume`, `archive`, `languages`, `translate` |
+| 📋 访谈管理 | `create`, `update`, `delete`, `check`, `publish`, `share`, `get`, `list`, `stats`, `duplicate`, `pause`, `resume`, `archive`, `languages`, `translate` |
 | 🤝 协作者 | `interview collab show/set/reset-password` |
 | 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`（含 `--logic` 条件逻辑、`--attach` 附件）, `question option add/update/delete/reorder` |
 | 🖼️ 素材 | `media upload` |

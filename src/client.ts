@@ -12,7 +12,10 @@ export class ApiError extends Error {
   }
 
   get code(): string | undefined {
-    return typeof this.details?.["code"] === "string" ? this.details["code"] : undefined
+    const errorCode = this.details?.["error_code"]
+    if (typeof errorCode === "string" && errorCode) return errorCode
+    const code = this.details?.["code"]
+    return typeof code === "string" && code ? code : undefined
   }
 
   /** Structured error_code from the `{ error: { error_code } }` envelope. */
@@ -37,9 +40,14 @@ let clientVersion = "0.0.0"
 export function formatStructuredDetail(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
   const detail = value as Record<string, unknown>
-  const code = typeof detail["code"] === "string" ? detail["code"] : undefined
-  const message = typeof detail["message"] === "string" ? detail["message"] : undefined
-  const path = typeof detail["path"] === "string" ? detail["path"] : undefined
+  const code =
+    typeof detail["error_code"] === "string" && detail["error_code"]
+      ? detail["error_code"]
+      : typeof detail["code"] === "string" && detail["code"]
+        ? detail["code"]
+        : undefined
+  const message = typeof detail["message"] === "string" && detail["message"] ? detail["message"] : undefined
+  const path = typeof detail["path"] === "string" && detail["path"] ? detail["path"] : undefined
   if (!code && !message) return undefined
   return [code, message, path ? `at ${path}` : undefined].filter(Boolean).join(": ")
 }
@@ -135,13 +143,12 @@ export class MizzenClient {
             }
             detail = formatStructuredDetail(errorBody["detail"]) ?? detail
           }
-          // Our error format: { error: { code, message } }
+          // Backend API error envelope: { error: { code, error_code, message, path, ... } }
           const err = errorBody["error"]
-          if (typeof err === "object" && err !== null) {
+          if (typeof err === "object" && err !== null && !Array.isArray(err)) {
             const ee = err as Record<string, unknown>
             details = ee
-            const msg = typeof ee["message"] === "string" ? ee["message"] : undefined
-            if (msg) detail = msg
+            detail = formatStructuredDetail(ee) ?? detail
           }
         }
       } catch {
