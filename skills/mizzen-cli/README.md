@@ -69,14 +69,17 @@ Agent 会分步引导你完成整个过程 — 理解目标、设计大纲、确
 | **甄别设计** | 意图伪装、选项分散、陷阱选项，防止受访者作弊 |
 | **追问策略** | 开放题支持 none / light / heavy / timed；timed 可设置时间预算 |
 | **访谈指引** | 开放题的 AI 主持人追问方向引导 |
-| **CLI 参考** | 完整命令参考，覆盖访谈、题目、对话、洞察报告 |
+| **CLI 参考** | 完整命令参考，覆盖访谈、题目、条件逻辑、素材、协作者、积分、对话、洞察报告 |
 
 ### CLI 命令概览
 
 | 类别 | 命令 |
 |------|------|
-| 📋 访谈管理 | `create`, `update`, `delete`, `check`, `publish`, `share`, `get`, `list`, `stats` |
-| 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder` |
+| 📋 访谈管理 | `create`, `update`, `delete`, `check`, `publish`, `share`, `get`, `list`, `stats`, `duplicate`, `pause`, `resume`, `archive`, `languages`, `translate` |
+| 🤝 协作者 | `interview collab show/set/reset-password` |
+| 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`（含 `--logic` 条件逻辑、`--attach` 附件）, `question option add/update/delete/reorder` |
+| 🖼️ 素材 | `media upload` |
+| 💰 积分 | `credits` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
 | 🔑 认证 | `set-key`, `status`, `clear` |

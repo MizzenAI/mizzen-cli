@@ -260,3 +260,60 @@ mizzen-cli outline question reorder <slug> <section-id> <uuid1> <uuid2> <uuid3>
 - [screening.md](../rules/screening.md) — 甄别题设计
 - [follow-up.md](../rules/follow-up.md) — 追问深度策略
 - [instructions.md](../rules/instructions.md) — 访谈指引（条件逻辑、追问引导）
+
+## 条件逻辑、段落说明与素材
+
+### 条件逻辑（跳题 / 显示条件）
+
+`conditionalLogic` 会引用其他题目和选项的 ID，所以**先建好全部题目，再用 `question update --logic` 写入**。规则和条件的 `id` 可省略，由服务端生成 UUID。写入时与网页编辑器使用同一套校验，引用不存在的题目或选项会返回 400。
+
+新建项目默认使用 V2 条件协议，规则如下（不满足会返回 400）：
+
+- **分支到某题**：不要用 `jump` 指向题目，而是在目标题上写 `showIf`（条件不满足时该题被跳过）。
+- `jump` 的 `targetItemId` 只能是 `__END_INTERVIEW__`（结束访谈）或 `__SCREEN_OUT__`（甄别淘汰）。
+- 每题最多 1 条 `showIf` 规则；`selected_option_ids` 仅支持 `contains_any` / `contains_none`，且 `values` 只放 1 个选项 ID。
+
+```bash
+# 只有 Q1 选了选项 A 才显示本题（hard = 按结构化答案确定性判断）
+mizzen-cli outline question update <slug> <question-id> --logic '{
+  "executionMode": "hard",
+  "showIf": [{"condition": {"logic": "all", "criteria": [{
+    "evaluator": "deterministic", "sourceItemId": "<q1-id>",
+    "selector": "selected_option_ids", "operator": "contains_any", "values": ["<option-a-id>"]
+  }]}}]
+}'
+# 提前结束 / 甄别淘汰：答完本题满足条件时结束访谈
+mizzen-cli outline question update <slug> <question-id> --logic '{"executionMode":"hard","jump":[{"condition":{...},"targetItemId":"__END_INTERVIEW__"}]}'
+# 清空条件逻辑
+mizzen-cli outline question update <slug> <question-id> --clear-logic
+# 查看已写入的逻辑
+mizzen-cli outline show <slug> --json
+```
+
+### 段落说明与计划时长
+
+```bash
+mizzen-cli outline section add <slug> -t "使用体验" --instruction "每题控制在 3 分钟内"
+mizzen-cli outline section update <slug> <section-id> --clear-instruction
+# 仅 FGD（焦点小组）项目可设置计划时长
+mizzen-cli outline section add <slug> -t "热身" --planned-minutes 10
+```
+
+量表题的逐分描述 `scaleConfig.valueLabels` 仅 FGD 项目可用，需通过 `--payload` 写入；用 `--min-label` 等参数改量表时，CLI 会保留仍在新范围内的逐分描述。
+
+### 素材（题目附件、选项图片）
+
+```bash
+# 新建题目时直接上传并附加图片 / mp4 视频 / PDF
+mizzen-cli outline question add <slug> <section-id> --text "看完这张概念图，你的第一印象是？" --follow-up light --attach concept.png
+# 给已有题目追加附件
+mizzen-cli outline question update <slug> <question-id> --attach demo.mp4
+# 只上传，拿到 {url,name,type}，用于选项图片（仅图片）或自定义 payload
+mizzen-cli media upload <slug> a.png b.png
+```
+
+选项图片：把 `media upload` 返回的对象放进选项的 `image` 字段，例如 `"options":[{"text":"包装 A","image":{"url":"...","name":"a.png","type":"image"}}]`，再通过 `--payload` 提交。仅 V2 大纲的选择题、排序题、比重题支持选项图片。
+
+### 暂不支持
+
+概念测试段（概念卡片轮换）、知识库、术语表、筛选配额仍需在网页端配置。可先在网页端做好模板项目，再用 `mizzen-cli interview duplicate <slug>` 复制后修改文案。

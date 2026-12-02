@@ -3,7 +3,32 @@ import { randomUUID } from "node:crypto"
 import { getClient } from "../client"
 import { success, printJsonDocument, printData } from "../output"
 import { handleError } from "../errors"
+import { uploadMediaFiles } from "./media"
 import type { OutlineItem, OutlineResponse, StudyGuideOption, StudyGuideOptionValue } from "../types/api"
+
+/**
+ * Upload attachments only after the question itself has been saved, so a server-side
+ * validation failure (logic references, options, type rules) never leaves orphan objects.
+ */
+async function attachAfterSave(slug: string, questionId: string, files: string[]): Promise<unknown> {
+  try {
+    const uploaded = await uploadMediaFiles(slug, files)
+    // Re-read right before writing so attachments added meanwhile (e.g. by a collaborator
+    // during a slow upload) are kept. Open API has no revision precondition, so this narrows
+    // the last-write-wins window to one round trip, same as the web editor's outline save.
+    const client = getClient()
+    const latest = findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
+    return await client.patch(`/interviews/${slug}/questions/${questionId}`, {
+      media: [...(latest.media ?? []), ...uploaded],
+    })
+  } catch (err) {
+    if (err instanceof Error) {
+      err.message = `Question ${questionId} was saved, but attaching files failed: ${err.message}\n` +
+        `Retry with: mizzen-cli outline question update ${slug} ${questionId} --attach <files...>`
+    }
+    throw err
+  }
+}
 
 /**
  * Parse options string with +/- prefix for approve/reject status.
@@ -18,6 +43,49 @@ function parsePayload(raw: string): Record<string, unknown> {
     const msg = err instanceof Error ? err.message : String(err)
     throw new Error(`Invalid --payload JSON: ${msg}`)
   }
+}
+
+export function parseLogic(raw: string): Record<string, unknown> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`Invalid --logic JSON: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("--logic must be a JSON object like {\"executionMode\":\"hard\",\"showIf\":[...]}")
+  }
+  return parsed as Record<string, unknown>
+}
+
+export function parsePlannedMinutes(raw: string): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 1 || value > 240) {
+    throw new Error("--planned-minutes must be an integer between 1 and 240")
+  }
+  return value
+}
+
+/**
+ * Keep per-value scale labels (FGD) that still fall strictly inside the new range,
+ * so changing endpoints with flags does not silently wipe labels set in the web editor.
+ */
+export function mergeScaleValueLabels(
+  next: Record<string, unknown>,
+  current: unknown,
+): Record<string, unknown> {
+  if (!current || typeof current !== "object") return next
+  const labels = (current as Record<string, unknown>)["valueLabels"]
+  if (!labels || typeof labels !== "object") return next
+  const min = next["minValue"] as number
+  const max = next["maxValue"] as number
+  const kept = Object.fromEntries(
+    Object.entries(labels as Record<string, string>).filter(([key]) => {
+      const value = Number(key)
+      return Number.isInteger(value) && value > min && value < max
+    }),
+  )
+  return Object.keys(kept).length > 0 ? { ...next, valueLabels: kept } : next
 }
 
 export function parseOptions(raw: string): Array<{ id: string; text: string; status?: string }> {
@@ -223,11 +291,6 @@ async function getQuestionOptions(slug: string, questionId: string): Promise<Stu
   return findQuestionOptions(outline, questionId)
 }
 
-async function getQuestionType(slug: string, questionId: string): Promise<string> {
-  const outline = await getClient().get<OutlineResponse>(`/interviews/${slug}/outline`)
-  return resolveQuestionType(findQuestion(outline, questionId))
-}
-
 async function saveQuestionOptions(slug: string, questionId: string, options: StudyGuideOption[]): Promise<unknown> {
   return getClient().patch(`/interviews/${slug}/questions/${questionId}`, { options })
 }
@@ -302,8 +365,12 @@ export function registerOutlineCommand(program: Command): void {
     .requiredOption("-t, --title <title>", "Section title")
     .option("--type <type>", "Section type: flat or screening", "flat")
     .option("--description <desc>", "Section description")
+    .option("--instruction <text>", "Interviewer instruction for the whole section")
+    .option("--planned-minutes <n>", "Planned minutes for the section (FGD only, 1-240)")
     .option("--after <uuid>", "Insert after this section UUID")
-    .action(async (slug: string, opts: { title: string; type: string; description?: string; after?: string }) => {
+    .action(async (slug: string, opts: {
+      title: string; type: string; description?: string; instruction?: string; plannedMinutes?: string; after?: string
+    }) => {
       try {
         const client = getClient()
         const body: Record<string, unknown> = {
@@ -311,6 +378,8 @@ export function registerOutlineCommand(program: Command): void {
           sectionType: opts.type,
         }
         if (opts.description) body["description"] = opts.description
+        if (opts.instruction) body["sectionInstruction"] = opts.instruction
+        if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
         if (opts.after) body["after"] = opts.after
 
         const data = await client.post(`/interviews/${slug}/sections`, body)
@@ -327,13 +396,30 @@ export function registerOutlineCommand(program: Command): void {
     .option("-t, --title <title>", "New title")
     .option("--type <type>", "New section type: flat or screening")
     .option("--description <desc>", "New description")
-    .action(async (slug: string, sectionId: string, opts: { title?: string; type?: string; description?: string }) => {
+    .option("--instruction <text>", "New section instruction")
+    .option("--clear-instruction", "Remove the section instruction")
+    .option("--planned-minutes <n>", "New planned minutes (FGD only, 1-240)")
+    .option("--clear-planned-minutes", "Remove the planned minutes")
+    .action(async (slug: string, sectionId: string, opts: {
+      title?: string; type?: string; description?: string; instruction?: string; clearInstruction?: boolean;
+      plannedMinutes?: string; clearPlannedMinutes?: boolean
+    }) => {
       try {
         const client = getClient()
         const body: Record<string, unknown> = {}
         if (opts.title) body["title"] = opts.title
         if (opts.type) body["sectionType"] = opts.type
         if (opts.description) body["description"] = opts.description
+        if (opts.instruction && opts.clearInstruction) {
+          throw new Error("--instruction and --clear-instruction cannot be used together")
+        }
+        if (opts.instruction) body["sectionInstruction"] = opts.instruction
+        if (opts.clearInstruction) body["sectionInstruction"] = null
+        if (opts.plannedMinutes !== undefined && opts.clearPlannedMinutes) {
+          throw new Error("--planned-minutes and --clear-planned-minutes cannot be used together")
+        }
+        if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
+        if (opts.clearPlannedMinutes) body["plannedMinutes"] = null
 
         const data = await client.patch(`/interviews/${slug}/sections/${sectionId}`, body)
         success("Section updated")
@@ -397,13 +483,15 @@ export function registerOutlineCommand(program: Command): void {
     .option("--max-files <n>", "Max files for submission (default: 5)")
     .option("--accepted-types <types>", "Accepted file types: image,video,document (default: all)")
     .option("--instructions <text>", "Interview guide instructions")
+    .option("--logic <json>", "Conditional logic JSON (jump / showIf); referenced questions must already exist")
+    .option("--attach <files...>", "Upload and attach images (jpg/png/webp), mp4 videos or PDFs shown with the question")
     .option("--after <uuid>", "Insert after this question UUID")
-    .option("--payload <json>", "Raw JSON body (overrides all other options)")
+    .option("--payload <json>", "Raw JSON body (overrides all other options except --attach)")
     .action(async (slug: string, sectionId: string, opts: {
       text?: string; type: string; followUp?: string; timeBudget?: string; options?: string;
       multiSelect?: boolean; minLabel?: string; maxLabel?: string; minValue?: string; maxValue?: string;
       allowText?: boolean; allowMedia?: boolean; maxFiles?: string; acceptedTypes?: string;
-      instructions?: string; after?: string; payload?: string
+      instructions?: string; logic?: string; attach?: string[]; after?: string; payload?: string
     }) => {
       try {
         const client = getClient()
@@ -425,15 +513,21 @@ export function registerOutlineCommand(program: Command): void {
           const submissionConfig = buildSubmissionConfig(opts.type, opts)
           if (submissionConfig) body["submissionConfig"] = submissionConfig
           if (opts.instructions) body["addInstructions"] = opts.instructions
+          if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
           if (opts.after) body["after"] = opts.after
         }
 
         assertFollowUpSupported(body)
 
-        const data = await client.post(
+        let data = await client.post<{ question?: { id: string } }>(
           `/interviews/${slug}/sections/${sectionId}/questions`,
           withStableOptionIds(body),
         )
+        if (opts.attach?.length) {
+          const questionId = data.question?.id
+          if (!questionId) throw new Error("Question was created but the response has no question id; attach files with question update")
+          data = (await attachAfterSave(slug, questionId, opts.attach)) as typeof data
+        }
         success("Question added")
         printJsonDocument(data)
       } catch (err) {
@@ -456,11 +550,14 @@ export function registerOutlineCommand(program: Command): void {
     .option("--min-value <n>", "New scale min value")
     .option("--max-value <n>", "New scale max value")
     .option("--instructions <text>", "New interview guide instructions")
-    .option("--payload <json>", "Raw JSON body (overrides all other options)")
+    .option("--logic <json>", "Replace conditional logic (jump / showIf) with this JSON")
+    .option("--clear-logic", "Remove all conditional logic from the question")
+    .option("--attach <files...>", "Upload and append media (jpg/png/webp/mp4/pdf) to the question")
+    .option("--payload <json>", "Raw JSON body (overrides all other options except --attach)")
     .action(async (slug: string, questionId: string, opts: {
       text?: string; type?: string; followUp?: string; timeBudget?: string; options?: string;
       multiSelect?: boolean; minLabel?: string; maxLabel?: string; minValue?: string; maxValue?: string;
-      instructions?: string; payload?: string
+      instructions?: string; logic?: string; clearLogic?: boolean; attach?: string[]; payload?: string
     }) => {
       try {
         const client = getClient()
@@ -484,19 +581,42 @@ export function registerOutlineCommand(program: Command): void {
           const scaleConfig = buildScaleConfig(opts)
           if (scaleConfig) body["scaleConfig"] = scaleConfig
           if (opts.instructions) body["addInstructions"] = opts.instructions
+          if (opts.logic && opts.clearLogic) throw new Error("--logic and --clear-logic cannot be used together")
+          if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
+          if (opts.clearLogic) body["conditionalLogic"] = null
         }
 
-        if (Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")) {
+        const needsFollowUpCheck = Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")
+        const needsScaleMerge = !opts.payload && body["scaleConfig"] !== undefined
+        const needsCurrent = needsFollowUpCheck || needsScaleMerge
+        const current = needsCurrent
+          ? findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
+          : undefined
+
+        // Validate everything before uploading, so a rejected update leaves no orphan files.
+        if (needsFollowUpCheck) {
           const currentQuestionType = typeof body["questionType"] === "string"
             ? body["questionType"]
-            : await getQuestionType(slug, questionId)
+            : resolveQuestionType(current!)
           assertFollowUpSupported(body, currentQuestionType)
         }
-
-        const data = await client.patch(
-          `/interviews/${slug}/questions/${questionId}`,
-          withStableOptionIds(body),
-        )
+        if (needsScaleMerge) {
+          body["scaleConfig"] = mergeScaleValueLabels(
+            body["scaleConfig"] as Record<string, unknown>,
+            current!.scaleConfig,
+          )
+        }
+        let data: unknown
+        if (Object.keys(body).length > 0) {
+          data = await client.patch(
+            `/interviews/${slug}/questions/${questionId}`,
+            withStableOptionIds(body),
+          )
+        }
+        if (opts.attach?.length) {
+          data = await attachAfterSave(slug, questionId, opts.attach)
+        }
+        if (data === undefined) throw new Error("Nothing to update")
         success("Question updated")
         printJsonDocument(data)
       } catch (err) {

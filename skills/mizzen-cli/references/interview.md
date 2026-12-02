@@ -183,3 +183,51 @@ mizzen-cli interview publish <slug> --no-auto-translate
 发布时服务端直接执行大纲可执行性校验，不再强制先运行 AI Study Check（需要时传 `--check`）。发布默认发送 `auto_translate: true`。后端返回 `TRANSLATIONS_IN_PROGRESS` 时，CLI 每 2 秒读取语言状态并展示进度，全部完整后再次发布。发布和轮询共用 10 分钟上限。超时后后台任务可能仍在运行，可重新执行发布命令。失败或仍缺段时，CLI 显示各语言缺失段数、任务错误和失败段落，并以退出码 1 终止。
 
 `--no-auto-translate` 发送 `auto_translate: false`。收到 `TRANSLATIONS_INCOMPLETE` 时，CLI 显示各语言缺失段数并以退出码 1 终止。
+
+## 复制、暂停与归档
+
+```bash
+mizzen-cli interview duplicate <slug>   # 复制为新的草稿（大纲与项目设置）
+mizzen-cli interview pause <slug>       # 暂停回收
+mizzen-cli interview resume <slug>      # 恢复回收
+mizzen-cli interview archive <slug>     # 归档
+```
+
+## 研究模式与高级设置
+
+```bash
+# FGD（焦点小组）项目
+mizzen-cli interview create -t "新品座谈" --research-mode fgd
+# 其他设置用 --config 传原始 JSON，会合并进项目设置（顶层键整体替换，如 advancedSettings 需传完整对象）
+mizzen-cli interview update <slug> --config '{"advancedSettings":{"showProgress":true}}'
+```
+
+`--mode`、`--talk-mode`、`--tts` 与 `--config` 中的同名键冲突时，以前三个参数为准。
+
+## 多语言翻译
+
+```bash
+mizzen-cli interview languages <slug>        # 各语言翻译进度
+mizzen-cli interview translate <slug> en     # 机翻补齐缺失段落
+mizzen-cli interview translate <slug> en --all  # 全部重新机翻
+```
+
+## 协作者邀请链接
+
+邀请其他人协作编辑或查看项目：开启协作链接后，把链接和 6 位密码发给对方。
+
+```bash
+mizzen-cli interview collab show <slug>                              # 查看链接、权限与密码
+mizzen-cli interview collab set <slug> --enable --permission edit    # 开启，加入者可编辑
+mizzen-cli interview collab set <slug> --permission view             # 之后加入者只能查看
+mizzen-cli interview collab set <slug> --disable                     # 关闭链接
+mizzen-cli interview collab reset-password <slug>                    # 重置密码，旧密码立即失效
+```
+
+未开启过链接时，只改 `--permission` 会返回 409，需要同时带 `--enable`。密码属于敏感信息，只发给需要协作的人。
+
+## 积分余额
+
+```bash
+mizzen-cli credits
+```

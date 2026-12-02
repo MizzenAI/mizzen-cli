@@ -116,8 +116,11 @@ mizzen-cli insight generate <slug>
 
 | 类别 | 命令 |
 |------|------|
-| 📋 访谈管理 | `create`, `update`, `delete`, `check`, `publish`, `share`, `get`, `list`, `stats` |
-| 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`, `question option add/update/delete/reorder` |
+| 📋 访谈管理 | `create`, `update`, `delete`, `check`, `publish`, `share`, `get`, `list`, `stats`, `duplicate`, `pause`, `resume`, `archive`, `languages`, `translate` |
+| 🤝 协作者 | `interview collab show/set/reset-password` |
+| 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`（含 `--logic` 条件逻辑、`--attach` 附件）, `question option add/update/delete/reorder` |
+| 🖼️ 素材 | `media upload` |
+| 💰 积分 | `credits` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
 | 🔑 认证 | `set-key`, `status`, `clear` |

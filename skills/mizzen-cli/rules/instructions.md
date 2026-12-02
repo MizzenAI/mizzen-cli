@@ -27,4 +27,4 @@ mizzen-cli outline question add <slug> <section-id> \
   --instructions "如果提到价格，追问当时比较了哪些方案和最终放弃的临界点；如果提到功能，追问缺失功能影响了哪个具体任务。"
 ```
 
-条件展示和跳转属于独立的结构化条件逻辑，不等同于 `addInstructions`。当前 CLI 没有专用条件逻辑命令；不要声称已通过 `--instructions` 配好可执行路由。
+条件展示和跳转属于独立的结构化条件逻辑，不等同于 `addInstructions`，不要声称已通过 `--instructions` 配好可执行路由。可执行路由用 `outline question add/update --logic '<json>'` 写入 `conditionalLogic`（V2 协议下 `jump` 只能指向 `__END_INTERVIEW__` / `__SCREEN_OUT__`，分支用目标题的 `showIf`），规则见 `references/outline.md`。
