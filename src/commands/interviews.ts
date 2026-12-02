@@ -619,7 +619,7 @@ function registerCollaborationLinkCommand(interviews: Command): void {
           success("Collaboration link updated")
           printCollaborationLink(link)
         } catch (err) {
-          if (err instanceof ApiError && err.errorCode === "COLLABORATION_LINK_NOT_CONFIGURED") {
+          if (err instanceof ApiError && err.code === "COLLABORATION_LINK_NOT_CONFIGURED") {
             process.stderr.write("The collaboration link is not enabled yet: run with --enable the first time.\n")
           }
           throw err

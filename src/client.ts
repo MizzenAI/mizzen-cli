@@ -17,12 +17,6 @@ export class ApiError extends Error {
     const code = this.details?.["code"]
     return typeof code === "string" && code ? code : undefined
   }
-
-  /** Structured error_code from the `{ error: { error_code } }` envelope. */
-  get errorCode(): string | undefined {
-    const value = this.details?.["error_code"]
-    return typeof value === "string" ? value : undefined
-  }
 }
 
 export class UpgradeRequiredError extends Error {

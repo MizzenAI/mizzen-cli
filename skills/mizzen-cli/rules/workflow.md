@@ -163,10 +163,10 @@ mizzen-cli media upload <slug> option-a.png
 
 # 全部题目建好后再写条件逻辑：V2 下用目标题的 showIf 分支，jump 只能到结束/甄别退出
 mizzen-cli outline question update <slug> <target-question-id> \
-  --logic '{"showIf":[{"condition":{...}}]}'   # 完整结构见 references/outline.md
+  --logic '{"executionMode":"hard","showIf":[{"condition":{...}}]}'   # 完整结构见 references/outline.md
 ```
 
-FGD 板块可用 `section add/update --instruction`、`--planned-minutes` 设置板块说明与计划时长。条件逻辑 JSON 结构见 `references/outline.md`。
+板块可用 `section add/update --instruction` 设置环节指引；FGD 板块另可用 `--planned-minutes` 设置计划时长。条件逻辑 JSON 结构见 `references/outline.md`。
 
 ## 第七步：验证大纲
 
