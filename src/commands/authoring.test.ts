@@ -149,6 +149,8 @@ describe("outline authoring commands", () => {
       { body: { action: "created", question: { id: "q9", readableId: "Q9", text: "看图" } } },
       { body: { uploadUrl: "https://upload.example/put?sig=1", publicUrl: "https://cdn.example/card.png" } },
       { body: {} },
+      { body: { outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
+        items: [{ id: "q9", readableId: "Q9", itemType: "question", questionType: "open_ended", text: "看图" }] }] } },
       { body: { action: "updated" } },
     )
     await run("outline", "question", "add", "s1", "sec", "--text", "看图", "--follow-up", "light", "--attach", file)
@@ -159,9 +161,10 @@ describe("outline authoring commands", () => {
     expect(calls[2]?.method).toBe("PUT")
     expect(calls[2]?.url).toBe("https://upload.example/put?sig=1")
     expect(calls[2]?.contentType).toBe("image/png")
-    expect(calls[3]?.method).toBe("PATCH")
-    expect(path(calls[3])).toBe("/open/v1/interviews/s1/questions/q9")
-    expect(calls[3]?.body).toEqual({
+    expect(path(calls[3])).toBe("/open/v1/interviews/s1/outline")
+    expect(calls[4]?.method).toBe("PATCH")
+    expect(path(calls[4])).toBe("/open/v1/interviews/s1/questions/q9")
+    expect(calls[4]?.body).toEqual({
       media: [{ url: "https://cdn.example/card.png", name: "card.png", type: "image" }],
     })
   })
@@ -182,19 +185,14 @@ describe("outline authoring commands", () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
     const file = join(dir, "a.png")
     writeFileSync(file, Buffer.from([1]))
-    const outline = {
-      outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
-        items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "open_ended", text: "Why",
-          media: [{ url: "https://cdn.example/old.png", name: "old.png", type: "image" }] }] }],
-    }
-    responses.push({ body: outline }, { status: 400, body: { error: { code: 400, error_code: "INVALID_STRUCTURED_SHOW_IF_V2", message: "bad" } } })
+    responses.push({ status: 400, body: { error: { code: 400, error_code: "INVALID_STRUCTURED_SHOW_IF_V2", message: "bad" } } })
     await expect(
       run("outline", "question", "update", "s1", "q1", "--logic", "{\"showIf\":[]}", "--attach", file),
     ).rejects.toThrow("exit:1")
-    expect(calls.map((c) => c.method)).toEqual(["GET", "PATCH"])
+    expect(calls.map((c) => c.method)).toEqual(["PATCH"])
   })
 
-  test("question update --attach alone appends to existing media after upload", async () => {
+  test("question update --attach re-reads media after upload so concurrent additions are kept", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
     const file = join(dir, "b.pdf")
     writeFileSync(file, Buffer.from([37, 80, 68, 70]))
@@ -203,17 +201,21 @@ describe("outline authoring commands", () => {
         items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "open_ended", text: "Why",
           media: [{ url: "https://cdn.example/old.png", name: "old.png", type: "image" }] }] }],
     }
+    const items = outline.outline[0]!.items as Array<Record<string, unknown>>
+    const collaboratorMedia = { url: "https://cdn.example/new-by-peer.png", name: "peer.png", type: "image" }
+    items[0]!["media"] = [...(items[0]!["media"] as unknown[]), collaboratorMedia]
     responses.push(
-      { body: outline },
       { body: { uploadUrl: "https://upload.example/put?sig=2", publicUrl: "https://cdn.example/b.pdf" } },
       { body: {} },
+      { body: outline },
       { body: { action: "updated" } },
     )
     await run("outline", "question", "update", "s1", "q1", "--attach", file)
-    expect(calls.map((c) => c.method)).toEqual(["GET", "POST", "PUT", "PATCH"])
+    expect(calls.map((c) => c.method)).toEqual(["POST", "PUT", "GET", "PATCH"])
     expect(calls[3]?.body).toEqual({
       media: [
         { url: "https://cdn.example/old.png", name: "old.png", type: "image" },
+        collaboratorMedia,
         { url: "https://cdn.example/b.pdf", name: "b.pdf", type: "pdf" },
       ],
     })

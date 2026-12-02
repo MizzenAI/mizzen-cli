@@ -10,16 +10,16 @@ import type { OutlineItem, OutlineResponse, StudyGuideOption, StudyGuideOptionVa
  * Upload attachments only after the question itself has been saved, so a server-side
  * validation failure (logic references, options, type rules) never leaves orphan objects.
  */
-async function attachAfterSave(
-  slug: string,
-  questionId: string,
-  baseMedia: unknown[],
-  files: string[],
-): Promise<unknown> {
+async function attachAfterSave(slug: string, questionId: string, files: string[]): Promise<unknown> {
   try {
     const uploaded = await uploadMediaFiles(slug, files)
-    return await getClient().patch(`/interviews/${slug}/questions/${questionId}`, {
-      media: [...baseMedia, ...uploaded],
+    // Re-read right before writing so attachments added meanwhile (e.g. by a collaborator
+    // during a slow upload) are kept. Open API has no revision precondition, so this narrows
+    // the last-write-wins window to one round trip, same as the web editor's outline save.
+    const client = getClient()
+    const latest = findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
+    return await client.patch(`/interviews/${slug}/questions/${questionId}`, {
+      media: [...(latest.media ?? []), ...uploaded],
     })
   } catch (err) {
     if (err instanceof Error) {
@@ -526,8 +526,7 @@ export function registerOutlineCommand(program: Command): void {
         if (opts.attach?.length) {
           const questionId = data.question?.id
           if (!questionId) throw new Error("Question was created but the response has no question id; attach files with question update")
-          const existing = Array.isArray(body["media"]) ? body["media"] : []
-          data = (await attachAfterSave(slug, questionId, existing, opts.attach)) as typeof data
+          data = (await attachAfterSave(slug, questionId, opts.attach)) as typeof data
         }
         success("Question added")
         printJsonDocument(data)
@@ -589,7 +588,7 @@ export function registerOutlineCommand(program: Command): void {
 
         const needsFollowUpCheck = Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")
         const needsScaleMerge = !opts.payload && body["scaleConfig"] !== undefined
-        const needsCurrent = needsFollowUpCheck || needsScaleMerge || Boolean(opts.attach?.length)
+        const needsCurrent = needsFollowUpCheck || needsScaleMerge
         const current = needsCurrent
           ? findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
           : undefined
@@ -615,8 +614,7 @@ export function registerOutlineCommand(program: Command): void {
           )
         }
         if (opts.attach?.length) {
-          const base = Array.isArray(body["media"]) ? body["media"] : (current!.media ?? [])
-          data = await attachAfterSave(slug, questionId, base, opts.attach)
+          data = await attachAfterSave(slug, questionId, opts.attach)
         }
         if (data === undefined) throw new Error("Nothing to update")
         success("Question updated")
