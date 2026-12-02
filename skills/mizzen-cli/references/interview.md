@@ -48,11 +48,14 @@ mizzen-cli interview update <slug> --external-title "新的对外标题"
 # 删除访谈
 mizzen-cli interview delete <slug>
 
-# 运行质量检查
+# 运行质量检查（可选）
 mizzen-cli interview check <slug>
 
-# 发布（draft → active，必须先 check 通过）
+# 发布（draft → active，服务端直接校验大纲可执行性）
 mizzen-cli interview publish <slug>
+
+# 发布前先运行 AI 质量检查（有 error 时中止）
+mizzen-cli interview publish <slug> --check
 
 # 创建分享链接（必须先 publish，draft 状态会报错）
 mizzen-cli interview share <slug>
@@ -92,6 +95,13 @@ mizzen-cli interview stats <slug>
 
 与 `create` 相同的参数，只传需要修改的字段。
 
+### interview publish
+
+| 参数 | 说明 |
+|------|------|
+| `--check` | 可选：发布前先调用 `/check` 运行 AI 质量检查（有 `error` 时以退出码 1 中止） |
+| `--no-auto-translate` | 严格模式：目标语言译文缺失时直接报错，不自动触发补齐 |
+
 ## Workflow
 
 ### 创建访谈
@@ -103,9 +113,9 @@ mizzen-cli interview stats <slug>
 ### 发布并分享
 
 1. 确认大纲无误：`mizzen-cli outline show <slug>`
-2. 运行质量检查：`mizzen-cli interview check <slug>`
+2. （推荐，可选）运行质量检查：`mizzen-cli interview check <slug>`
 3. 建议用户测试：展示测试链接让用户预览
-4. 用户确认后发布：`mizzen-cli interview publish <slug>`
+4. 用户确认后发布：`mizzen-cli interview publish <slug>`（服务端直接执行大纲可执行性硬校验；如需发布前跑 AI 检查加 `--check`）
 5. 生成分享链接：`mizzen-cli interview share <slug>`
 6. 将分享链接展示给用户
 
@@ -126,7 +136,7 @@ mizzen-cli interview stats <slug>
 - **访谈模式必须问用户**，不要自己决定
 - **已发布的访谈修改后需要重新发布才生效**。修改题目、板块、访谈配置后，提醒用户需要重新发布，但不要主动执行发布
 - **禁止自作主张发布**。发布是重操作，永远不要自动发布。只能询问用户"是否需要发布？"，等用户明确说"发布"才执行。即使修改完成、check 通过，也不要主动发布
-- **`share` 不会自动发布**。访谈必须先 `publish` 再 `share`，draft 状态的访谈调 `share` 会报错。严格按顺序：check → test → publish → share
+- **`share` 不会自动发布**。访谈必须先 `publish` 再 `share`，draft 状态的访谈调 `share` 会报错。按顺序：可选 check → 建议 test → 确认后 publish → share
 - **修改后主动提醒用户重新发布**。完成修改操作后，告知用户需要执行 `interview publish` 使修改生效
 - **`get` 返回管理链接和分享链接**。用户问"访谈链接"时用 `get` 查看
 - **`stats` 查看访谈统计**。用户问"有多少人参与了"时用 `stats`
@@ -140,6 +150,7 @@ mizzen-cli interview stats <slug>
 | `title is required` | 缺少 `-t` 参数 | 必须传标题 |
 | `Interview not found` | slug 不正确 | 用 `interview list` 查找正确的 slug |
 | `Interview is already active` | 访谈已是 active 状态 | 这不影响重新发布，修改内容后仍需 `publish` 使变更生效 |
+| `RANKING_NEEDS_TWO_OPTIONS` / `EMPTY_ANSWER_OPTIONS` / `UNREACHABLE_QUESTION` | 发布时大纲可执行性硬校验失败 | 按报错中的题号（`readable_id`）和 `item_id` 修复对应题目选项或条件逻辑后重新发布 |
 
 ## References
 
@@ -159,14 +170,16 @@ mizzen-cli interview update <slug> --source-language en
 mizzen-cli interview update <slug> --auto-source-language
 # 查看返回的原文语言及 auto / manual 模式
 mizzen-cli interview get <slug>
-# 默认补齐全部目标语言后原子发布
+# 默认直接执行服务端大纲校验，并补齐全部目标语言后原子发布
 mizzen-cli interview publish <slug>
+# 可选：发布前先运行 AI 质量检查（有 error 时中止）
+mizzen-cli interview publish <slug> --check
 # 严格模式：译文缺失就退出，不启动补齐
 mizzen-cli interview publish <slug> --no-auto-translate
 ```
 
 `--source-language` 和 `--auto-source-language` 互斥，同时使用会以退出码 1 终止。前者发送 `source_language`，由服务端固定为 manual 模式；后者发送 `source_language_mode: "auto"`。
 
-发布默认发送 `auto_translate: true`。后端返回 `TRANSLATIONS_IN_PROGRESS` 时，CLI 每 2 秒读取语言状态并展示进度，全部完整后再次发布。发布和轮询共用 10 分钟上限。超时后后台任务可能仍在运行，可重新执行发布命令。失败或仍缺段时，CLI 显示各语言缺失段数、任务错误和失败段落，并以退出码 1 终止。
+发布时服务端直接执行大纲可执行性校验，不再强制先运行 AI Study Check（需要时传 `--check`）。发布默认发送 `auto_translate: true`。后端返回 `TRANSLATIONS_IN_PROGRESS` 时，CLI 每 2 秒读取语言状态并展示进度，全部完整后再次发布。发布和轮询共用 10 分钟上限。超时后后台任务可能仍在运行，可重新执行发布命令。失败或仍缺段时，CLI 显示各语言缺失段数、任务错误和失败段落，并以退出码 1 终止。
 
 `--no-auto-translate` 发送 `auto_translate: false`。收到 `TRANSLATIONS_INCOMPLETE` 时，CLI 显示各语言缺失段数并以退出码 1 终止。

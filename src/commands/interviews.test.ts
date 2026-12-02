@@ -80,27 +80,64 @@ async function command(...args: string[]) {
   await program.parseAsync(["interview", ...args], { from: "user" })
 }
 const checkPassed = { body: { error_count: 0, warning_count: 0, issues: [] } }
-const inProgress = { status: 409, body: { detail: { code: "TRANSLATIONS_IN_PROGRESS", languages: [running] } } }
+const inProgress = {
+  status: 409,
+  body: {
+    error: {
+      code: 409,
+      type: "http_error",
+      error_code: "TRANSLATIONS_IN_PROGRESS",
+      message: "Translation is still running. Retry publishing after completion.",
+      languages: { en: { status: "running", done: 1, total: 3, failed_count: 0 } },
+    },
+  },
+}
 
 describe("atomic interview publish", () => {
-  test("default publishes with auto_translate true and prints summary", async () => {
-    responses.push(checkPassed, { body: published })
+  test("default publishes directly with skip_check and auto_translate without calling /check", async () => {
+    responses.push({ body: published })
     await command("publish", "study")
-    expect(calls[1]?.body).toEqual({ auto_translate: true })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.path).toBe("/open/v1/interviews/study/publish")
+    expect(calls[0]?.body).toEqual({ auto_translate: true, skip_check: true })
     expect(stdout).toContain("active")
     expect(stderr).toContain("published")
   })
 
-  test("strict mode reports per-locale missing counts and exits 1", async () => {
-    responses.push(checkPassed, { status: 409, body: { detail: { code: "TRANSLATIONS_INCOMPLETE", incomplete: { en: 3, ja: 2 } } } })
-    await expect(command("publish", "study", "--no-auto-translate")).rejects.toThrow("exit:1")
-    expect(calls[1]?.body).toEqual({ auto_translate: false })
-    expect(stderr).toContain("en: missing 3")
-    expect(stderr).toContain("ja: missing 2")
-    expect(calls).toHaveLength(2)
+  test("--check runs optional study check before publishing without skip_check", async () => {
+    responses.push(checkPassed, { body: published })
+    await command("publish", "study", "--check")
+    expect(calls.map(c => c.path)).toEqual([
+      "/open/v1/interviews/study/check",
+      "/open/v1/interviews/study/publish",
+    ])
+    expect(calls[1]?.body).toEqual({ auto_translate: true })
+    expect(stdout).toContain("active")
+    expect(stderr).toContain("Passed")
   })
 
-  test("polls queued and running jobs then retries atomic publish", async () => {
+  test("strict mode reports per-locale missing counts from real error envelope and exits 1", async () => {
+    responses.push({
+      status: 409,
+      body: {
+        error: {
+          code: 409,
+          type: "http_error",
+          error_code: "TRANSLATIONS_INCOMPLETE",
+          message: "Complete the missing translations.",
+          missing: { en: 3, ja: 2 },
+        },
+      },
+    })
+    await expect(command("publish", "study", "--no-auto-translate")).rejects.toThrow("exit:1")
+    expect(calls[0]?.body).toEqual({ auto_translate: false, skip_check: true })
+    expect(stderr).toContain("TRANSLATIONS_INCOMPLETE")
+    expect(stderr).toContain("en: missing 3")
+    expect(stderr).toContain("ja: missing 2")
+    expect(calls).toHaveLength(1)
+  })
+
+  test("polls queued and running jobs from backend-api error envelope then retries atomic publish", async () => {
     responses.push(inProgress, { body: { languages: [{ ...running, job: { ...running.job, status: "queued" } }] } },
       { body: { languages: [running] } }, { body: { languages: [complete] } }, { body: published })
     const result = await publishInterviewAndWait(new MizzenClient(), "study", true, { pollIntervalMs: 1 })
@@ -109,12 +146,12 @@ describe("atomic interview publish", () => {
       "/open/v1/interviews/study/publish", "/open/v1/interviews/study/languages", "/open/v1/interviews/study/languages",
       "/open/v1/interviews/study/languages", "/open/v1/interviews/study/publish",
     ])
-    expect(calls[4]?.body).toEqual({ auto_translate: true })
+    expect(calls[4]?.body).toEqual({ auto_translate: true, skip_check: true })
     expect(stderr).toContain("1/3")
   })
 
   test.each(["failed", "incomplete", "empty_draft"])("terminal %s exits 1 and never republishes", async (status) => {
-    responses.push(checkPassed, inProgress, { body: { languages: [{ ...running, status, missing: 2,
+    responses.push(inProgress, { body: { languages: [{ ...running, status, missing: 2,
       failed_targets: [{ hash: "h1", scope: "question-1" }], job: { status: "finished", done: 1, total: 3, failed_count: 2, last_error_code: "TRANSLATION_INVALID" },
     }] } })
     await expect(command("publish", "study")).rejects.toThrow("exit:1")
@@ -122,7 +159,7 @@ describe("atomic interview publish", () => {
     expect(stderr).toContain("failed 2")
     expect(stderr).toContain("TRANSLATION_INVALID")
     expect(stderr).toContain("question-1")
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(2)
   })
 
   test("bounds repeated in-progress responses with one timeout", async () => {
@@ -131,15 +168,83 @@ describe("atomic interview publish", () => {
   })
 
   test("does not retry unrelated conflicts", async () => {
-    responses.push({ status: 409, body: { detail: { code: "CONTENT_CHANGED", message: "Draft changed" } } })
+    responses.push({
+      status: 409,
+      body: { error: { code: 409, type: "http_error", error_code: "CONTENT_CHANGED", message: "Draft changed" } },
+    })
     await expect(publishInterviewAndWait(new MizzenClient(), "study")).rejects.toThrow("CONTENT_CHANGED")
     expect(calls).toHaveLength(1)
   })
 
-  test("study check errors prevent publishing", async () => {
+  test("study check errors prevent publishing when --check is passed", async () => {
     responses.push({ body: { error_count: 1, warning_count: 0, issues: [] } })
-    await expect(command("publish", "study")).rejects.toThrow("exit:1")
+    await expect(command("publish", "study", "--check")).rejects.toThrow("exit:1")
     expect(calls).toHaveLength(1)
+    expect(calls[0]?.path).toBe("/open/v1/interviews/study/check")
+  })
+
+  test("surfaces structured hard outline validation errors on publish", async () => {
+    responses.push({
+      status: 400,
+      body: {
+        error: {
+          code: 400,
+          type: "http_error",
+          error_code: "RANKING_NEEDS_TWO_OPTIONS",
+          message: "Q3: Add at least two options to rank.",
+          path: "options",
+          item_id: "item-q3",
+          readable_id: "Q3",
+        },
+      },
+    })
+    await expect(command("publish", "study")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("RANKING_NEEDS_TWO_OPTIONS")
+    expect(stderr).toContain("Q3: Add at least two options to rank.")
+    expect(stderr).toContain("Question: Q3 id=item-q3")
+  })
+
+  test("surfaces unreachable question rule and source ids on publish", async () => {
+    responses.push({
+      status: 400,
+      body: {
+        error: {
+          code: 400,
+          type: "http_error",
+          error_code: "UNREACHABLE_QUESTION",
+          message: "Q5: No answer path satisfies the display condition. Check source questions Q1.",
+          item_id: "item-q5",
+          readable_id: "Q5",
+          rule_id: "rule-1",
+          source_ids: ["item-q1"],
+        },
+      },
+    })
+    await expect(command("publish", "study")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("UNREACHABLE_QUESTION")
+    expect(stderr).toContain("Question: Q5 id=item-q5")
+    expect(stderr).toContain("Condition: rule=rule-1 sources=item-q1")
+  })
+})
+
+describe("interview check", () => {
+  test("displays both suggestion and recommendation severities", async () => {
+    responses.push({
+      body: {
+        success: true,
+        cached: false,
+        error_count: 0,
+        warning_count: 0,
+        issues: [
+          { severity: "suggestion", short_description: "Tighten Q2 wording", issue_details: "Details" },
+          { severity: "recommendation", short_description: "Add warm-up prompt", issue_details: "Details" },
+        ],
+      },
+    })
+    await command("check", "study")
+    expect(stdout).toContain("2 recommendation(s)")
+    expect(stdout).toContain("Tighten Q2 wording")
+    expect(stdout).toContain("Add warm-up prompt")
   })
 })
 
@@ -183,9 +288,9 @@ test("waits for all locales before reporting terminal failures", async () => {
 })
 
 test("strict publish does not poll an in-progress response", async () => {
-  responses.push(checkPassed, inProgress)
+  responses.push(inProgress)
   await expect(command("publish", "study", "--no-auto-translate")).rejects.toThrow("exit:1")
-  expect(calls).toHaveLength(2)
+  expect(calls).toHaveLength(1)
 })
 
 test("get omits source fields on older responses", async () => {
