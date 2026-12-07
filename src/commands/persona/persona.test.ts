@@ -514,7 +514,7 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
       },
       { status: 202, body: { task_id: "t-grp-1" } },
       { body: { id: "t-grp-1", status: "succeeded" } },
-      { body: { task_id: "t-grp-1", status: "awaiting_confirmation", proposal_id: "prop-1", groups: [{ name: "G1", sample_ids: ["s1", "s2"] }] } },
+      { body: { status: "awaiting_confirmation", proposal_id: "prop-1", groups: [{ name: "G1", sample_ids: ["s1", "s2"] }] } },
       { status: 202, body: { task_id: "t-batch-1" } },
       { body: { id: "t-batch-1", kind: "batch_build", status: "succeeded", result: { persona_ids: ["p-new-1"] } } },
     )
@@ -536,7 +536,7 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(String((calls[1]!.body as Record<string, unknown>)["idempotency_key"])).toMatch(UUID_V4_RE)
     expect(new URL(calls[2]!.url).pathname).toBe("/open/v1/personas/tasks/t-grp-1")
     expect(new URL(calls[3]!.url).pathname).toBe("/open/v1/personas/grouping/t-grp-1")
-    expect(JSON.parse(stdout).proposal_id).toBe("prop-1")
+    expect(JSON.parse(stdout)).toMatchObject({ task_id: "t-grp-1", proposal_id: "prop-1" })
 
     stdout = ""
     await run("grouping", "confirm", "t-grp-1", "--input", '{"proposal_id":"prop-1","groups":[{"name":"G1","sample_ids":["s1","s2"]}]}', "--wait", "--poll-interval", "0.01", "--json")
@@ -643,11 +643,21 @@ describe("persona attachment, chat, research, and task commands", () => {
           seq: 1,
           kind: "multi",
           question: "Thoughts?",
-          answer: "Overall positive",
+          answer: "Alice: I like it",
           speeches: [
             { persona_id: "p1", version_id: "v1", persona_name: "Alice", answer: "I like it", status: "answered", phase: "independent" },
           ],
           links: [{ link_id: "link-1", kind: "evidence", anchor: "quote-1" }],
+          attachments: [],
+        },
+      },
+      {
+        body: {
+          id: "turn-1v1",
+          seq: 2,
+          question: "Solo?",
+          answer: "Solo reply only",
+          links: [],
           attachments: [],
         },
       },
@@ -667,7 +677,13 @@ describe("persona attachment, chat, research, and task commands", () => {
     await run("chat", "turn", "sess-g", "turn-g1")
     expect(stdout).toContain("[Alice · independent]")
     expect(stdout).toContain("I like it")
+    expect(stdout).not.toContain("[Summary]")
+    expect(stdout).not.toContain("Alice: I like it")
     expect(stdout).toContain("[link-1] evidence: quote-1")
+
+    stdout = ""
+    await run("chat", "turn", "sess-1", "turn-1v1")
+    expect(stdout).toContain("Solo reply only")
 
     stdout = ""
     await run("chat", "link", "sess-1", "t1", "link-1", "--json")
@@ -685,6 +701,7 @@ describe("persona attachment, chat, research, and task commands", () => {
       ["POST", "/open/v1/personas/group-sessions"],
       ["POST", "/open/v1/personas/group-sessions"],
       ["GET", "/open/v1/personas/sessions/sess-g/turns/turn-g1"],
+      ["GET", "/open/v1/personas/sessions/sess-1/turns/turn-1v1"],
       ["GET", "/open/v1/personas/sessions/sess-1/turns/t1/links/link-1"],
       ["POST", "/open/v1/personas/sessions/sess-1/shares"],
       ["DELETE", "/open/v1/personas/sessions/sess-1/shares/share-1"],
@@ -706,10 +723,10 @@ describe("persona attachment, chat, research, and task commands", () => {
     expect(calls).toHaveLength(0)
 
     replies.push(
-      // interview --wait
+      // interview --wait (backend ResearchResults omits task_id -> CLI injects task_id)
       { status: 202, body: { task_id: "t-res-1" } },
       { body: { id: "t-res-1", status: "succeeded" } },
-      { body: { task_id: "t-res-1", kind: "interview", status: "succeeded", summary: "Done" } },
+      { body: { kind: "interview", participants: [], batch_summary: "Done" } },
       // ask --question
       { status: 202, body: { task_id: "t-res-2" } },
       // review with --attach
@@ -728,7 +745,7 @@ describe("persona attachment, chat, research, and task commands", () => {
       },
     })
     expect(new URL(calls[2]!.url).pathname).toBe("/open/v1/personas/research/t-res-1")
-    expect(JSON.parse(stdout).summary).toBe("Done")
+    expect(JSON.parse(stdout)).toMatchObject({ task_id: "t-res-1", kind: "interview", batch_summary: "Done" })
 
     await run("research", "ask", "--personas", "p1", "--question", "Why buy?", "Why churn?")
     expect(calls[3]?.body).toMatchObject({
@@ -768,10 +785,17 @@ describe("persona attachment, chat, research, and task commands", () => {
       },
       {
         body: {
-          research_kind: "batch_qa",
+          research_kind: "product_review",
           persona_ids: ["p1"],
           participants: [],
-          rounds: [{ id: "round-1", round_no: 1, status: "succeeded", created_at: "2026-12-07T00:00:00Z" }],
+          rounds: [{
+            id: "round-1",
+            prompt: "What works best?",
+            objective: "Evaluate concept",
+            status: "succeeded",
+            progress: { phase: "finished", completed: 1, total: 1 },
+            error: null,
+          }],
           can_continue: true,
         },
       },
@@ -798,6 +822,9 @@ describe("persona attachment, chat, research, and task commands", () => {
     await run("research", "rounds", "t-res-1")
     expect(stdout).toContain("Can Continue")
     expect(stdout).toContain("round-1")
+    expect(stdout).toContain("1/1")
+    expect(stdout).toContain("Evaluate concept · What works best?")
+    expect(stdout).not.toContain("Created")
   })
 
   test("research material saves binary with --output and prints text without --output", async () => {

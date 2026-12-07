@@ -481,7 +481,11 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         if (opts.wait) {
           const taskId = extractTaskId(accepted)
           await waitForPersonaTask(client, taskId, waitOpts)
-          const proposal = await client.get<Record<string, unknown>>(`/personas/grouping/${encodeURIComponent(taskId)}`)
+          const rawProposal = await client.get<Record<string, unknown>>(`/personas/grouping/${encodeURIComponent(taskId)}`)
+          const proposal =
+            rawProposal && typeof rawProposal === "object" && !Array.isArray(rawProposal) && !Object.hasOwn(rawProposal, "task_id")
+              ? { task_id: taskId, ...rawProposal }
+              : rawProposal
           if (opts.json) {
             printJsonDocument(proposal)
             return

@@ -9,6 +9,8 @@ import {
   asRecord,
   extractTaskId,
   formatSimpleValue,
+  formatTaskError,
+  formatTaskProgress,
   formatTimestamp,
   normalizeIdList,
   parseNonNegativeInt,
@@ -40,6 +42,7 @@ function isTextContentType(contentType: string): boolean {
 
 function renderResearchResult(data: Record<string, unknown>): void {
   const pairs: Array<[string, string]> = []
+  if (typeof data["task_id"] === "string" && data["task_id"]) pairs.push(["Task ID", data["task_id"]])
   if (typeof data["kind"] === "string") pairs.push(["Kind", data["kind"]])
   if (typeof data["project_id"] === "string" && data["project_id"]) pairs.push(["Project ID", data["project_id"]])
   if (typeof data["objective"] === "string" && data["objective"]) pairs.push(["Objective", data["objective"]])
@@ -108,7 +111,11 @@ async function submitResearchRequest(
   if (opts.wait) {
     const taskId = extractTaskId(accepted)
     await waitForPersonaTask(client, taskId, waitOpts)
-    const result = await client.get<Record<string, unknown>>(`/personas/research/${encodeURIComponent(taskId)}`)
+    const rawResult = await client.get<Record<string, unknown>>(`/personas/research/${encodeURIComponent(taskId)}`)
+    const result =
+      rawResult && typeof rawResult === "object" && !Array.isArray(rawResult) && !Object.hasOwn(rawResult, "task_id")
+        ? { task_id: taskId, ...rawResult }
+        : rawResult
     if (opts.json) {
       printJsonDocument(result)
       return
@@ -534,14 +541,26 @@ export function registerPersonaResearchCommands(persona: Command): void {
 
         if (headerPairs.length > 0) process.stdout.write("\n")
         printData(
-          ["#", "Round ID", "Kind", "Status", "Created"],
-          items.map((r, idx) => [
-            String(r["round_no"] ?? r["index"] ?? idx + 1),
-            String(r["id"] ?? r["round_id"] ?? "-"),
-            String(r["kind"] ?? data["research_kind"] ?? "-"),
-            typeof r["status"] === "string" ? colorStatus(r["status"]) : "-",
-            formatTimestamp(r["created_at"]),
-          ]),
+          ["#", "Round ID", "Status", "Progress", "Prompt / Objective"],
+          items.map((r, idx) => {
+            const summaryParts = [
+              typeof r["objective"] === "string" && r["objective"].trim() ? r["objective"].trim() : undefined,
+              typeof r["prompt"] === "string" && r["prompt"].trim() ? r["prompt"].trim() : undefined,
+            ].filter(Boolean)
+            const errorText = formatTaskError(r["error"])
+            const promptCell = summaryParts.length > 0
+              ? truncate(summaryParts.join(" · ") + (errorText ? ` [error: ${errorText}]` : ""), 60)
+              : errorText
+                ? truncate(`error: ${errorText}`, 60)
+                : "-"
+            return [
+              String(r["round_no"] ?? r["index"] ?? idx + 1),
+              String(r["id"] ?? r["round_id"] ?? "-"),
+              typeof r["status"] === "string" ? colorStatus(r["status"]) : "-",
+              formatTaskProgress(r["progress"]),
+              promptCell,
+            ]
+          }),
           data,
         )
       } catch (err) {

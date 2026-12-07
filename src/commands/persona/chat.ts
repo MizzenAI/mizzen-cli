@@ -71,15 +71,9 @@ function renderTurnDetail(turn: ChatTurn): void {
       const statusTag = speech.status && speech.status !== "answered" ? ` (${speech.status})` : ""
       process.stdout.write(`\n[${speech.persona_name || speech.persona_id}${phaseTag}${statusTag}]\n${speech.answer}\n`)
     }
-  }
-
-  if (typeof turn.answer === "string" && turn.answer.length > 0) {
-    if (speeches.length > 0) {
-      process.stdout.write(`\n[Summary]\n${turn.answer}\n`)
-    } else {
-      process.stdout.write(`\n${turn.answer}\n`)
-    }
-  } else if (speeches.length === 0 && headerPairs.length === 0) {
+  } else if (typeof turn.answer === "string" && turn.answer.length > 0) {
+    process.stdout.write(`\n${turn.answer}\n`)
+  } else if (headerPairs.length === 0) {
     printObjectSummary(turn)
   }
 

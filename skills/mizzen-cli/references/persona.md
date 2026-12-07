@@ -10,7 +10,7 @@
 - **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，不污染 `stdout`。
 - **JSON 输入**：支持 `--input '<json>'` 或 `--file <path>`（`<path>` 为 `-` 时从 `stdin` 读取 JSON），两者互斥。
 - **幂等键**：`build`、`update run`、`grouping start`、`research plan/run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
-- **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。
+- **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。其中 `grouping start --wait --json` 与 `research run|interview|ask|review --wait --json` 会在拉取结果对象不含 `task_id` 时自动补带 `task_id`，便于直接串联 `task usage`、`research rounds`、`research material`、`grouping confirm` 等后续命令。
 
 ---
 
@@ -279,7 +279,7 @@ mizzen-cli persona research review \
   [--mode <single|compare|version>] [--discuss] [--attach <files...>] \
   [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
 
-# 查询研究结果（ResearchResults）、多轮线程（{ research_kind, persona_ids, participants, rounds, can_continue }）与下载二进制素材
+# 查询研究结果（ResearchResults）、多轮线程（{ research_kind, persona_ids, participants, rounds: [{ id, prompt, objective, status, progress, error }], can_continue }；仅 prompt 模式 batch_qa 与 product_review 建线程）与下载二进制素材
 mizzen-cli persona research get <task-id> [--json]
 mizzen-cli persona research rounds <task-id> [--json]
 mizzen-cli persona research material <task-id> <index> [-o, --output <path>] [--json]
