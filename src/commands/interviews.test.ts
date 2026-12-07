@@ -5,7 +5,7 @@ import * as config from "../config"
 import * as auth from "../auth"
 import { ConfigSchema } from "../types/config"
 import { MizzenClient } from "../client"
-import { publishInterviewAndWait } from "./interviews"
+import { publishInterviewAndWait, shareLinkLabel } from "./interviews"
 describe("interview field visibility in help", () => {
   for (const name of ["create", "update"]) {
     test(`${name} explains respondent-facing descriptions and internal backgrounds`, () => {
@@ -297,4 +297,14 @@ test("get omits source fields on older responses", async () => {
   responses.push({ body: published })
   await command("get", "study")
   expect(stdout).not.toContain("Source language")
+})
+
+describe("shareLinkLabel", () => {
+  const url = "https://example.test/interview/abc?source=link"
+  test("active shows the link", () => expect(shareLinkLabel("active", url)).toBe(url))
+  test("paused keeps the link and says it is paused", () => {
+    expect(shareLinkLabel("paused", url)).toBe(`${url} (已暂停，暂不接收新受访者)`)
+  })
+  test("archived is not described as unpublished", () => expect(shareLinkLabel("archived", url)).toBe("(已归档)"))
+  test("draft asks to publish first", () => expect(shareLinkLabel("draft", url)).toBe("(需先发布)"))
 })

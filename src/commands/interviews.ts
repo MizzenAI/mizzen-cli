@@ -198,7 +198,7 @@ export function registerInterviewsCommand(program: Command): void {
           ["Published", data.published_at?.slice(0, 10) ?? "-"],
           ["管理链接", getManageUrl(data.slug)],
           ["预览链接", getPreviewUrl(data.slug)],
-          ["分享链接", data.status === "active" ? getShareUrl(data.slug) : "(需先发布)"],
+          ["分享链接", shareLinkLabel(data.status, getShareUrl(data.slug))],
         ])
       } catch (err) {
         handleError(err)
@@ -568,6 +568,13 @@ export function registerInterviewsCommand(program: Command): void {
     })
 
   registerCollaborationLinkCommand(interviews)
+}
+
+export function shareLinkLabel(status: string, shareUrl: string): string {
+  if (status === "active") return shareUrl
+  if (status === "paused") return `${shareUrl} (已暂停，暂不接收新受访者)`
+  if (status === "archived") return "(已归档)"
+  return "(需先发布)"
 }
 
 export function parseCollabPermission(raw: string): "view" | "edit" {
