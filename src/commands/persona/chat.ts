@@ -50,6 +50,25 @@ function formatSessionParticipants(session: ChatSession): string {
   return "-"
 }
 
+export function isConcatenatedSpeechesAnswer(answer: string, speeches: GroupSpeech[]): boolean {
+  const normalized = answer.trim()
+  const nonEmpty = speeches.filter((s) => typeof s.answer === "string" && s.answer.trim().length > 0)
+  if (nonEmpty.length === 0) return false
+
+  const byNewline = nonEmpty
+    .map((s) => `${(s.persona_name || s.persona_id).trim()}\n${s.answer.trim()}`)
+    .join("\n\n")
+  if (normalized === byNewline) return true
+
+  const byColon = nonEmpty
+    .map((s) => `${(s.persona_name || s.persona_id).trim()}: ${s.answer.trim()}`)
+    .join("\n\n")
+  if (normalized === byColon) return true
+
+  const byBodyOnly = nonEmpty.map((s) => s.answer.trim()).join("\n\n")
+  return normalized === byBodyOnly
+}
+
 function renderTurnDetail(turn: ChatTurn): void {
   const headerPairs: Array<[string, string]> = []
   if (turn.id) headerPairs.push(["Turn ID", turn.id])
@@ -70,6 +89,13 @@ function renderTurnDetail(turn: ChatTurn): void {
       const phaseTag = speech.phase ? ` · ${speech.phase}` : ""
       const statusTag = speech.status && speech.status !== "answered" ? ` (${speech.status})` : ""
       process.stdout.write(`\n[${speech.persona_name || speech.persona_id}${phaseTag}${statusTag}]\n${speech.answer}\n`)
+    }
+    if (
+      typeof turn.answer === "string"
+      && turn.answer.trim().length > 0
+      && (turn.action === "run_discussion" || !isConcatenatedSpeechesAnswer(turn.answer, speeches))
+    ) {
+      process.stdout.write(`\n[Summary]\n${turn.answer}\n`)
     }
   } else if (typeof turn.answer === "string" && turn.answer.length > 0) {
     process.stdout.write(`\n${turn.answer}\n`)

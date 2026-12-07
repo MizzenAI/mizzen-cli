@@ -641,11 +641,13 @@ describe("persona attachment, chat, research, and task commands", () => {
         body: {
           id: "turn-g1",
           seq: 1,
-          kind: "multi",
+          kind: "group_discussion",
+          action: null,
           question: "Thoughts?",
-          answer: "Alice: I like it",
+          answer: "Alice\nI like it\n\nBob\nLooks solid",
           speeches: [
-            { persona_id: "p1", version_id: "v1", persona_name: "Alice", answer: "I like it", status: "answered", phase: "independent" },
+            { persona_id: "p1", version_id: "v1", persona_name: "Alice", answer: "I like it", status: "answered", phase: null },
+            { persona_id: "p2", version_id: "v2", persona_name: "Bob", answer: "Looks solid", status: "answered", phase: null },
           ],
           links: [{ link_id: "link-1", kind: "evidence", anchor: "quote-1" }],
           attachments: [],
@@ -653,8 +655,24 @@ describe("persona attachment, chat, research, and task commands", () => {
       },
       {
         body: {
-          id: "turn-1v1",
+          id: "turn-legacy-disc",
           seq: 2,
+          kind: "group_discussion",
+          action: "run_discussion",
+          question: "Discuss pricing",
+          answer: "Overall consensus: both favor annual discount.",
+          speeches: [
+            { persona_id: "p1", version_id: "v1", persona_name: "Alice", answer: "Annual saves money", status: "answered", phase: "independent" },
+          ],
+          discussion: { question: "Discuss pricing", persona_count: 1, answered_count: 1, distinct_member_count: 4, synthesis: "Both favor annual" },
+          links: [],
+          attachments: [],
+        },
+      },
+      {
+        body: {
+          id: "turn-1v1",
+          seq: 3,
           question: "Solo?",
           answer: "Solo reply only",
           links: [],
@@ -673,17 +691,24 @@ describe("persona attachment, chat, research, and task commands", () => {
     await run("chat", "group", "p1", "p2", "--kind", "multi", "--json")
     expect(calls[2]?.body).toEqual({ kind: "multi", persona_ids: ["p1", "p2"] })
 
+    // Modern group turn whose answer is the concatenation of speeches omits duplicate [Summary]
     stdout = ""
     await run("chat", "turn", "sess-g", "turn-g1")
-    expect(stdout).toContain("[Alice · independent]")
-    expect(stdout).toContain("I like it")
+    expect(stdout).toContain("[Alice]\nI like it")
+    expect(stdout).toContain("[Bob]\nLooks solid")
     expect(stdout).not.toContain("[Summary]")
-    expect(stdout).not.toContain("Alice: I like it")
     expect(stdout).toContain("[link-1] evidence: quote-1")
+
+    // Legacy run_discussion turn with independent synthesis preserves [Summary]
+    stdout = ""
+    await run("chat", "turn", "sess-g", "turn-legacy-disc")
+    expect(stdout).toContain("[Alice · independent]\nAnnual saves money")
+    expect(stdout).toContain("[Summary]\nOverall consensus: both favor annual discount.")
 
     stdout = ""
     await run("chat", "turn", "sess-1", "turn-1v1")
     expect(stdout).toContain("Solo reply only")
+    expect(stdout).not.toContain("[Summary]")
 
     stdout = ""
     await run("chat", "link", "sess-1", "t1", "link-1", "--json")
@@ -701,6 +726,7 @@ describe("persona attachment, chat, research, and task commands", () => {
       ["POST", "/open/v1/personas/group-sessions"],
       ["POST", "/open/v1/personas/group-sessions"],
       ["GET", "/open/v1/personas/sessions/sess-g/turns/turn-g1"],
+      ["GET", "/open/v1/personas/sessions/sess-g/turns/turn-legacy-disc"],
       ["GET", "/open/v1/personas/sessions/sess-1/turns/turn-1v1"],
       ["GET", "/open/v1/personas/sessions/sess-1/turns/t1/links/link-1"],
       ["POST", "/open/v1/personas/sessions/sess-1/shares"],
