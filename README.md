@@ -95,12 +95,15 @@ mizzen-cli conversation transcript <slug> 1
 mizzen-cli insight generate <slug>
 
 # 查看与构建 Persona 画像、对话与批量研究
+mizzen-cli credits --json
 mizzen-cli persona list
 mizzen-cli persona sample projects
 mizzen-cli persona estimate --kind build --sample-ids <sample-id-1> <sample-id-2> --include-balance
 mizzen-cli persona build --name "高频外卖白领" --sample-ids <sample-id-1> <sample-id-2> --wait
 mizzen-cli persona chat start <persona-id>
+mizzen-cli persona chat group <persona-id-1> <persona-id-2> --kind group_discussion
 mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反应是什么？"
+mizzen-cli persona research plan --input '{"persona_ids":["<persona-id-1>","<persona-id-2>"],"spec":{"kind":"batch_qa","prompt":"评估会员年卡权益吸引力"}}' --json
 ```
 
 ---
@@ -129,10 +132,10 @@ mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反�
 | 🤝 协作者 | `interview collab show/set/reset-password` |
 | 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`（含 `--logic` 条件逻辑、`--attach` 附件）, `question option add/update/delete/reorder` |
 | 🖼️ 素材 | `media upload` |
-| 💰 积分 | `credits` |
+| 💰 积分 | `credits [--json]` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
-| 🧑 Persona | `persona list/catalog/get/versions/portrait/disable/delete`, `background get/set`, `sample projects/tags/search`, `estimate`, `build`, `update preview/run`, `grouping explore/start/get/confirm`, `attachment upload`, `chat start/group/list/get/turns/turn/ask/link/share`, `research projects/plan/run/interview/ask/review/get/rounds/material`, `task list/get/usage/retry/cancel` |
+| 🧑 Persona | `persona list/catalog/get/versions/portrait/disable/delete`, `background get/set`, `sample projects/tags/search`, `estimate`, `build`, `update preview/run`, `grouping explore/start/get/confirm`, `attachment upload`, `chat start/group [--kind]/list/get/turns/turn/ask/link/share`, `research projects/plan/run/interview/ask/review/get/rounds/material`, `task list/get/usage/retry/cancel` |
 | 🔑 认证 | `set-key`, `status`, `clear` |
 | ⚙️ 配置 | `show`, `set`, `reset` |
 

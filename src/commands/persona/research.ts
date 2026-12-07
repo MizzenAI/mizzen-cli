@@ -184,12 +184,14 @@ export function registerPersonaResearchCommands(persona: Command): void {
   research
     .command("plan")
     .description("Preview a batch Q&A execution plan or clarifying reply before running research")
-    .option("--input <json>", "Batch plan request JSON string")
-    .option("--file <path>", "Path to batch plan request JSON file (use '-' for stdin)")
+    .option("--input <json>", "ResearchRequest JSON string (auto-fills idempotency_key if omitted)")
+    .option("--file <path>", "Path to ResearchRequest JSON file (use '-' for stdin)")
+    .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
     .option("--json", "Output raw JSON")
-    .action(async (opts: { input?: string; file?: string; json?: boolean }) => {
+    .action(async (opts: { input?: string; file?: string; idempotencyKey?: string; json?: boolean }) => {
       try {
-        const body = readJsonInput(opts, { required: true })!
+        const body = { ...readJsonInput(opts, { required: true })! }
+        body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
         const data = await getClient().post<Record<string, unknown>>("/personas/research/batch-plan", body)
         if (opts.json) {
           printJsonDocument(data)

@@ -9,7 +9,7 @@
 - **权限与开通前提**：工作区需开启 Persona 功能（未开通返回 `404 persona_not_enabled`）；API Key 需具备对应 scope（`persona:read` / `persona:write` / `persona:delete` 或全权限 Key），只读工作空间禁止写操作（返回 `403 READONLY_MODE`）。
 - **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，不污染 `stdout`。
 - **JSON 输入**：支持 `--input '<json>'` 或 `--file <path>`（`<path>` 为 `-` 时从 `stdin` 读取 JSON），两者互斥。
-- **幂等键**：`build`、`update run`、`grouping start`、`research run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
+- **幂等键**：`build`、`update run`、`grouping start`、`research plan/run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
 - **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。
 
 ---
@@ -219,9 +219,9 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 # 签名并直传附件，输出 { attachments: [{ filename, media_type, object_key }] }
 mizzen-cli persona attachment upload <files...> [--json]
 
-# 开启 1v1 / 群聊会话
+# 开启 1v1 / 群聊会话（群聊 --kind 默认 group_discussion，可选 multi）
 mizzen-cli persona chat start <persona-id> [--json]
-mizzen-cli persona chat group <persona-ids...> [--json]
+mizzen-cli persona chat group <persona-ids...> [--kind <group_discussion|multi>] [--json]
 
 # 查看会话与历史轮次
 mizzen-cli persona chat list [--persona-id <id>] [--before-id <id>] [--limit <n>] [--json]
@@ -252,8 +252,11 @@ mizzen-cli persona chat share revoke <session-id> <share-id> [--json]
 # 列出可用于模拟访谈的项目
 mizzen-cli persona research projects [--after <cursor>] [--limit <n>] [--json]
 
-# 预览批量问答提问规划（返回 { action: "run_batch_answer", questions } 或 { action: "reply", reply }；积分预估请用 persona estimate）
-mizzen-cli persona research plan (--input '<json>' | --file <path>) [--json]
+# 预览批量问答提问规划（传入合法 ResearchRequest，未填 idempotency_key 时由 CLI 自动补全 UUIDv4；返回 { action: "run_batch_answer", questions } 或 { action: "reply", reply }；积分预估请用 persona estimate）
+mizzen-cli persona research plan (--input '<json>' | --file <path>) [--idempotency-key <key>] [--json]
+# 示例：
+mizzen-cli persona research plan \
+  --input '{"persona_ids":["<persona-id-1>","<persona-id-2>"],"spec":{"kind":"batch_qa","prompt":"评估会员年卡权益吸引力"}}' --json
 
 # 完整 JSON 提交批量研究
 mizzen-cli persona research run (--input '<json>' | --file <path>) \

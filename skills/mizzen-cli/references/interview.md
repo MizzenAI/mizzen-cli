@@ -230,4 +230,5 @@ mizzen-cli interview collab reset-password <slug>                    # 重置密
 
 ```bash
 mizzen-cli credits
+mizzen-cli credits --json
 ```

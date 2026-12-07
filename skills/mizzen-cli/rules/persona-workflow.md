@@ -37,7 +37,7 @@
 1. 先查看可用余额（可选但推荐）：`mizzen-cli credits`。
 2. 调用预估 / 规划接口：
    - 构建 / 更新 / 分群确认：`mizzen-cli persona estimate --kind build|update|grouping_confirm --sample-ids <ids...> [--group-count <n>] --include-balance --json`（或 `--input/--file` 传完整预估体，返回 `min_credits` / `max_credits` / `available_credits` / `sufficient`）。
-   - 批量研究：先调用 `mizzen-cli persona estimate --input '<json>' --json` 预估积分；若为自然语言 `batch_qa`，另可调用 `mizzen-cli persona research plan --input '<json>' --json` 预览拆题规划（`action` 与 `questions`）。
+   - 批量研究：先调用 `mizzen-cli persona estimate --input '<json>' --json` 预估积分；若为自然语言 `batch_qa`，另可调用 `mizzen-cli persona research plan --input '{"persona_ids":["<p1>","<p2>"],"spec":{"kind":"batch_qa","prompt":"..."}}' --json` 预览拆题规划（CLI 会自动补齐 `idempotency_key`，返回 `action` 与 `questions`）。
 3. **向用户清晰展示**：目标样本数 / 画像数、预计消耗积分区间（`min_credits` ~ `max_credits`）、当前可用积分余额（`available_credits`）与是否充足（`sufficient`）。
 4. **等待用户明确同意后**，再执行真正的提交命令。严禁跳过估分或替用户自动拍板扣费。
 
@@ -118,8 +118,8 @@ mizzen-cli persona chat share create <session-id> --turns <turn-id> --json
 # 1. 选定 persona_id（及模拟访谈所需 project_id）
 mizzen-cli persona list --json
 mizzen-cli persona research projects --json
-# 2. 先预览计划与积分并向用户确认
-mizzen-cli persona research plan --file plan.json --json
+# 2. 先预览拆题规划（传入完整 ResearchRequest）与积分预估并向用户确认
+mizzen-cli persona research plan --input '{"persona_ids":["<p1>","<p2>"],"spec":{"kind":"batch_qa","prompt":"评估会员年卡权益吸引力"}}' --json
 # 3. 用户确认后提交并等待结果
 mizzen-cli persona research interview --project-id <project-id> --personas <p1> <p2> --wait --json
 # 或批量问答（--prompt 与 --question 互斥）

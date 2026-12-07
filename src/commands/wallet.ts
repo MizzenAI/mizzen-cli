@@ -1,7 +1,7 @@
 import { Command } from "commander"
 import { ApiError, getClient } from "../client"
 import { handleError } from "../errors"
-import { printKeyValue } from "../output"
+import { printJsonDocument, printKeyValue } from "../output"
 import type { WalletResponse } from "../types/api"
 
 function formatCredits(value: number): string {
@@ -12,9 +12,14 @@ export function registerWalletCommand(program: Command): void {
   program
     .command("credits")
     .description("Show the workspace credit balance")
-    .action(async () => {
+    .option("--json", "Output raw JSON")
+    .action(async (opts: { json?: boolean }) => {
       try {
         const data = await getClient().get<WalletResponse>("/wallet")
+        if (opts.json) {
+          printJsonDocument(data)
+          return
+        }
         printKeyValue([
           ["可用积分", formatCredits(data.effective_credits)],
           ["积分总额", formatCredits(data.credits)],

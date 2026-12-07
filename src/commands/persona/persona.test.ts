@@ -613,15 +613,27 @@ describe("persona attachment, chat, research, and task commands", () => {
     expect(JSON.parse(stdout).answer).toBe("Non-stream reply")
   })
 
-  test("chat session lifecycle, group speeches, link, and share { id, token } create/revoke", async () => {
+  test("chat session lifecycle, group kind validation, speeches, link, and share { id, token } create/revoke", async () => {
+    await expect(run("chat", "group", "p1", "p2", "--kind", "invalid")).rejects.toThrow("exit:1")
+    expect(calls).toHaveLength(0)
+    expect(stderr).toContain("multi or group_discussion")
+
     replies.push(
       { body: { id: "sess-1", persona_id: "p1", version_id: "v1", created_at: "2026-12-07T00:00:00Z" } },
       {
         body: {
           id: "sess-g",
-          kind: "multi",
+          kind: "group_discussion",
           participants: [{ persona_id: "p1", version_id: "v1" }, { persona_id: "p2", version_id: "v2" }],
           participant_names: { p1: "Alice", p2: "Bob" },
+          created_at: "2026-12-07T00:00:00Z",
+        },
+      },
+      {
+        body: {
+          id: "sess-m",
+          kind: "multi",
+          participants: [{ persona_id: "p1", version_id: "v1" }, { persona_id: "p2", version_id: "v2" }],
           created_at: "2026-12-07T00:00:00Z",
         },
       },
@@ -645,7 +657,11 @@ describe("persona attachment, chat, research, and task commands", () => {
     )
     await run("chat", "start", "p1")
     await run("chat", "group", "p1", "p2")
+    expect(calls[1]?.body).toEqual({ kind: "group_discussion", persona_ids: ["p1", "p2"] })
     expect(stdout).toContain("Alice (p1)")
+
+    await run("chat", "group", "p1", "p2", "--kind", "multi", "--json")
+    expect(calls[2]?.body).toEqual({ kind: "multi", persona_ids: ["p1", "p2"] })
 
     stdout = ""
     await run("chat", "turn", "sess-g", "turn-g1")
@@ -666,6 +682,7 @@ describe("persona attachment, chat, research, and task commands", () => {
 
     expect(calls.map((c) => [c.method, new URL(c.url).pathname])).toEqual([
       ["POST", "/open/v1/personas/p1/sessions"],
+      ["POST", "/open/v1/personas/group-sessions"],
       ["POST", "/open/v1/personas/group-sessions"],
       ["GET", "/open/v1/personas/sessions/sess-g/turns/turn-g1"],
       ["GET", "/open/v1/personas/sessions/sess-1/turns/t1/links/link-1"],
@@ -736,9 +753,10 @@ describe("persona attachment, chat, research, and task commands", () => {
     })
   })
 
-  test("research plan, get, and rounds render exact backend schemas", async () => {
+  test("research plan auto-fills idempotency_key and renders plan, get, and rounds", async () => {
     replies.push(
       { body: { action: "run_batch_answer", questions: ["Q1?", { question: "Q2?", mode: "rating", minimum: 1, maximum: 5 }] } },
+      { body: { action: "reply", reply: "Please clarify target segment" } },
       {
         body: {
           kind: "batch_qa",
@@ -759,9 +777,16 @@ describe("persona attachment, chat, research, and task commands", () => {
       },
     )
 
-    await run("research", "plan", "--input", '{"prompt":"Evaluate pricing"}')
+    await run("research", "plan", "--input", '{"persona_ids":["p1"],"spec":{"kind":"batch_qa","prompt":"Evaluate pricing"}}')
+    const planBody0 = calls[0]?.body as Record<string, unknown>
+    expect(String(planBody0["idempotency_key"])).toMatch(UUID_V4_RE)
+    expect(planBody0["persona_ids"]).toEqual(["p1"])
+    expect(planBody0["spec"]).toEqual({ kind: "batch_qa", prompt: "Evaluate pricing" })
     expect(stdout).toContain("run_batch_answer")
     expect(stdout).toContain("Q1?")
+
+    await run("research", "plan", "--input", '{"idempotency_key":"plan-fixed","persona_ids":["p1"],"spec":{"kind":"batch_qa","prompt":"Hi"}}')
+    expect((calls[1]?.body as Record<string, unknown>)["idempotency_key"]).toBe("plan-fixed")
 
     stdout = ""
     await run("research", "get", "t-res-1")

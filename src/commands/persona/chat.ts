@@ -20,6 +20,7 @@ import type { AnswerLink, ChatSession, ChatShareResponse, ChatTurn, GroupSpeech 
 
 const DEFAULT_NON_STREAM_ASK_TIMEOUT_MS = 180_000
 const DEFAULT_SSE_ASK_IDLE_TIMEOUT_MS = 120_000
+const VALID_GROUP_CHAT_KINDS = new Set(["multi", "group_discussion"])
 
 function formatSseProgress(data: unknown): string {
   if (typeof data === "string") return data
@@ -153,14 +154,19 @@ export function registerPersonaChatCommands(persona: Command): void {
   chat
     .command("group <persona-ids...>")
     .description("Start a group chat session with multiple personas")
+    .option("--kind <kind>", "Group chat kind: multi or group_discussion", "group_discussion")
     .option("--json", "Output raw JSON")
-    .action(async (rawPersonaIds: string[], opts: { json?: boolean }) => {
+    .action(async (rawPersonaIds: string[], opts: { kind: string; json?: boolean }) => {
       try {
         const personaIds = normalizeIdList(rawPersonaIds)
         if (personaIds.length < 2) {
           throw new Error("Group chat requires at least 2 persona IDs")
         }
+        if (!VALID_GROUP_CHAT_KINDS.has(opts.kind)) {
+          throw new Error("--kind must be multi or group_discussion")
+        }
         const data = await getClient().post<ChatSession>("/personas/group-sessions", {
+          kind: opts.kind,
           persona_ids: personaIds,
         })
         if (opts.json) {
@@ -170,7 +176,7 @@ export function registerPersonaChatCommands(persona: Command): void {
         success(`Group chat session started: ${data.id}`)
         printKeyValue([
           ["Session ID", data.id],
-          ["Kind", data.kind ?? "multi"],
+          ["Kind", data.kind ?? opts.kind],
           ["Participants", formatSessionParticipants(data) !== "-" ? formatSessionParticipants(data) : personaIds.join(", ")],
           ["Created", formatTimestamp(data.created_at)],
         ])
