@@ -6,6 +6,7 @@
 
 ## 通用约定
 
+- **权限与开通前提**：工作区需开启 Persona 功能（未开通返回 `404 persona_not_enabled`）；API Key 需具备对应 scope（`persona:read` / `persona:write` / `persona:delete` 或全权限 Key），只读工作空间禁止写操作（返回 `403 READONLY_MODE`）。
 - **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，不污染 `stdout`。
 - **JSON 输入**：支持 `--input '<json>'` 或 `--file <path>`（`<path>` 为 `-` 时从 `stdin` 读取 JSON），两者互斥。
 - **幂等键**：`build`、`update run`、`grouping start`、`research run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
@@ -23,37 +24,39 @@ mizzen-cli persona list [--name <name>] [--after <cursor>] [--limit <n>] [--samp
 
 # 检索与筛选 Persona 目录（--project-id 可重复传入）
 mizzen-cli persona catalog \
-  [--search <query>] [--project-id <id>] [--stale [true|false]] [--sort <sort>] \
-  [--tag-id <id>] [--tag-value <val>] [--tag-op <op>] [--tag-max <val>] \
+  [--search <query>] [--project-id <id>] [--stale [true|false]] [--sort <recent|newest|name>] \
+  [--tag-id <id>] [--tag-value <val>] [--tag-op <eq|contains|gte|lte|gt|lt|between>] [--tag-max <val>] \
   [--tag-rules '<json>'] [--tag-relation <and|or>] [--current-only [true|false]] \
   [--page <n>] [--page-size <n>] [--json]
 
 # 查看 Persona 详情
 mizzen-cli persona get <persona-id> [--json]
 
-# 查看版本历史
+# 查看版本历史（返回 [{ id, version_no, created_at }]）
 mizzen-cli persona versions <persona-id> [--limit <n>] [--json]
 
 # 查看画像详情（省略 version-id 时自动取 current_version_id）
 mizzen-cli persona portrait <persona-id> [version-id] [--include-sources] [--json]
 
-# 停用 / 删除 Persona（必须显式传 --yes，缺省直接拒绝）
+# 停用 / 删除 Persona（必须显式传 --yes，缺省直接拒绝；返回 { persona_id, status }）
 mizzen-cli persona disable <persona-id> --yes [--json]
 mizzen-cli persona delete <persona-id> --yes [--json]
 
-# 查看 / 设置对话背景（单个走单条 PUT，多个走批量 PUT）
+# 查看 / 设置对话背景
+# get 返回 { revision, content, enabled } 或 null（未配置时）
+# set 单个走单条 PUT、多个走批量 PUT，均返回 { "<persona_id>": revision }
 mizzen-cli persona background get <persona-id> [--json]
 mizzen-cli persona background set <persona-ids...> [--content <text> | --file <path>] [--enabled | --disabled] [--json]
 ```
 
-> `persona background set` 仅传单个 `persona-id` 且只传 `--enabled` / `--disabled` 时，会自动保留现有 `content`；批量设置多个 Persona 时必须提供 `--content` 或 `--file`。
+> `persona background set` 仅传单个 `persona-id` 且只传 `--enabled` / `--disabled` 时，会先读取当前背景保留现有 `content`（若尚未配置背景则会报错提示提供 `--content` 或 `--file`）；批量设置多个 Persona 时必须提供 `--content` 或 `--file`。
 
 ---
 
 ## 2. 样本辅助查询、搜索与积分预估
 
 ```bash
-# 列出可用样本项目与标签定义
+# 列出可用样本项目（{ items: [{ id, title }] }）与标签定义（{ items: [{ id, version, official, source_version, name, theme, value_type, options, definition, allow_inference }] }）
 mizzen-cli persona sample projects [--json]
 mizzen-cli persona sample tags [--json]
 
@@ -63,7 +66,7 @@ mizzen-cli persona sample search \
   [--match <all|any>] [--include-inferred [true|false]] \
   [--after <cursor>] [--limit <n>] [--input '<json>' | --file <path>] [--json]
 
-# 积分预估（快捷模式或任意估分 JSON）
+# 积分预估（快捷模式或任意估分 JSON；返回 CreditEstimate：kind/min_credits/max_credits/available_credits/sufficient 等）
 mizzen-cli persona estimate \
   --kind <build|update|grouping_confirm> --sample-ids <ids...> [--group-count <n>] [--include-balance] [--json]
 mizzen-cli persona estimate --input '<json>' [--json]
@@ -127,7 +130,7 @@ mizzen-cli persona grouping start \
 # 查看分群草案与状态
 mizzen-cli persona grouping get <task-id> [--json]
 
-# 确认分群并批量构建 Persona（异步 202）
+# 确认分群并批量构建 Persona（异步 202，返回 { task_id }）
 mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>) [--wait] [--json]
 ```
 
@@ -234,7 +237,7 @@ mizzen-cli persona chat ask <session-id> "<question>" \
 # 查看回答中的原始访谈溯源引用
 mizzen-cli persona chat link <session-id> <turn-id> <link-id> [--json]
 
-# 创建与撤销分享链接
+# 创建与撤销分享凭据（create 返回 { id, token }；revoke 返回 204）
 mizzen-cli persona chat share create <session-id> --turns <turn-ids...> [--json]
 mizzen-cli persona chat share revoke <session-id> <share-id> [--json]
 ```
@@ -249,7 +252,7 @@ mizzen-cli persona chat share revoke <session-id> <share-id> [--json]
 # 列出可用于模拟访谈的项目
 mizzen-cli persona research projects [--after <cursor>] [--limit <n>] [--json]
 
-# 预览批量研究计划与积分
+# 预览批量问答提问规划（返回 { action: "run_batch_answer", questions } 或 { action: "reply", reply }；积分预估请用 persona estimate）
 mizzen-cli persona research plan (--input '<json>' | --file <path>) [--json]
 
 # 完整 JSON 提交批量研究
@@ -273,7 +276,7 @@ mizzen-cli persona research review \
   [--mode <single|compare|version>] [--discuss] [--attach <files...>] \
   [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
 
-# 查询研究结果、轮次与下载二进制素材
+# 查询研究结果（ResearchResults）、多轮线程（{ research_kind, persona_ids, participants, rounds, can_continue }）与下载二进制素材
 mizzen-cli persona research get <task-id> [--json]
 mizzen-cli persona research rounds <task-id> [--json]
 mizzen-cli persona research material <task-id> <index> [-o, --output <path>] [--json]
@@ -354,6 +357,7 @@ mizzen-cli persona research material <task-id> <index> [-o, --output <path>] [--
 mizzen-cli persona task list [--limit <n>] [--research-only] [--json]
 mizzen-cli persona task get <task-id> [--json]
 mizzen-cli persona task usage <task-id> [--json]
+# retry / cancel 返回 { task_id, status, generation }
 mizzen-cli persona task retry <task-id> [--json]
 mizzen-cli persona task cancel <task-id> [--json]
 ```

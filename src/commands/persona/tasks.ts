@@ -12,7 +12,7 @@ import {
   parsePositiveInt,
   printObjectSummary,
 } from "./helpers"
-import type { PersonaTask, PersonaTaskListResponse } from "./types"
+import type { PersonaTask, PersonaTaskControlResponse } from "./types"
 
 export function registerPersonaTaskCommands(persona: Command): void {
   const task = persona
@@ -31,7 +31,7 @@ export function registerPersonaTaskCommands(persona: Command): void {
         if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
         if (opts.researchOnly) params["research_only"] = true
 
-        const data = await getClient().get<PersonaTaskListResponse | PersonaTask[]>("/personas/tasks", params)
+        const data = await getClient().get<PersonaTask[] | { items: PersonaTask[] }>("/personas/tasks", params)
         if (opts.json) {
           printJsonDocument(data)
           return
@@ -122,15 +122,18 @@ export function registerPersonaTaskCommands(persona: Command): void {
     .option("--json", "Output raw JSON")
     .action(async (taskId: string, opts: { json?: boolean }) => {
       try {
-        const data = await getClient().post<Record<string, unknown>>(`/personas/tasks/${encodeURIComponent(taskId)}/retry`)
+        const data = await getClient().post<PersonaTaskControlResponse>(
+          `/personas/tasks/${encodeURIComponent(taskId)}/retry`,
+        )
         if (opts.json) {
           printJsonDocument(data)
           return
         }
         success(`Task ${taskId} retry requested`)
         printKeyValue([
-          ["Task ID", String(data["task_id"] ?? data["id"] ?? taskId)],
-          ["Status", colorStatus(String(data["status"] ?? "queued"))],
+          ["Task ID", data.task_id ?? taskId],
+          ["Status", colorStatus(data.status ?? "queued")],
+          ...(data.generation !== undefined ? [["Generation", String(data.generation)] as [string, string]] : []),
         ])
       } catch (err) {
         handleError(err)
@@ -143,15 +146,18 @@ export function registerPersonaTaskCommands(persona: Command): void {
     .option("--json", "Output raw JSON")
     .action(async (taskId: string, opts: { json?: boolean }) => {
       try {
-        const data = await getClient().post<Record<string, unknown>>(`/personas/tasks/${encodeURIComponent(taskId)}/cancel`)
+        const data = await getClient().post<PersonaTaskControlResponse>(
+          `/personas/tasks/${encodeURIComponent(taskId)}/cancel`,
+        )
         if (opts.json) {
           printJsonDocument(data)
           return
         }
         success(`Task ${taskId} cancelled`)
         printKeyValue([
-          ["Task ID", String(data["task_id"] ?? data["id"] ?? taskId)],
-          ["Status", colorStatus(String(data["status"] ?? "cancelled"))],
+          ["Task ID", data.task_id ?? taskId],
+          ["Status", colorStatus(data.status ?? "cancelled")],
+          ...(data.generation !== undefined ? [["Generation", String(data.generation)] as [string, string]] : []),
         ])
       } catch (err) {
         handleError(err)

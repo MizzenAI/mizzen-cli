@@ -13,7 +13,7 @@ import {
   readJsonInput,
   truncate,
 } from "./helpers"
-import type { SampleProject, SampleQuery, SampleSearchResponse, SampleTag } from "./types"
+import type { CreditEstimate, SampleProject, SampleQuery, SampleSearchResponse, SampleTag } from "./types"
 
 const ESTIMATE_SHORTCUT_KINDS = new Set(["build", "update", "grouping_confirm"])
 
@@ -55,12 +55,10 @@ export function registerPersonaSampleCommands(persona: Command): void {
         }
 
         printData(
-          ["Project ID", "Title", "Slug", "Samples"],
+          ["Project ID", "Title"],
           items.map((p) => [
             p.id,
-            truncate(p.title ?? p.name ?? "(untitled)", 48),
-            p.slug ?? "-",
-            String(p.sample_count ?? "-"),
+            truncate(p.title || "(untitled)", 60),
           ]),
           data,
         )
@@ -88,12 +86,14 @@ export function registerPersonaSampleCommands(persona: Command): void {
         }
 
         printData(
-          ["Tag ID", "Name", "Value Type", "Options"],
+          ["Tag ID", "Name", "Theme", "Type", "Options", "Official"],
           items.map((t) => [
             t.id,
-            truncate(t.name, 36),
+            truncate(t.name, 32),
+            truncate(t.theme ?? "-", 24),
             t.value_type ?? "-",
             formatTagOptions(t.options),
+            t.official ? "yes" : "no",
           ]),
           data,
         )
@@ -229,7 +229,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
           }
         }
 
-        const data = await getClient().post<Record<string, unknown>>("/personas/estimates", body)
+        const data = await getClient().post<CreditEstimate>("/personas/estimates", body)
         if (opts.json) {
           printJsonDocument(data)
           return
@@ -237,16 +237,17 @@ export function registerPersonaSampleCommands(persona: Command): void {
 
         const pairs: Array<[string, string]> = []
         const keyMap: Array<[string, string]> = [
-          ["kind", "Kind"],
-          ["estimated_credits", "Estimated Credits"],
-          ["credits", "Credits"],
+          ["kind", "Estimate Kind"],
           ["min_credits", "Min Credits"],
           ["max_credits", "Max Credits"],
-          ["sample_count", "Sample Count"],
-          ["group_count", "Group Count"],
+          ["record_count", "Records"],
+          ["group_count", "Groups"],
+          ["cached_sample_count", "Cached Samples"],
+          ["transcript_mb", "Transcript (MB)"],
+          ["formula_code", "Formula"],
           ["available_credits", "Available Credits"],
-          ["effective_credits", "Effective Credits"],
           ["sufficient", "Sufficient"],
+          ["billing_channel", "Billing Channel"],
         ]
         for (const [field, label] of keyMap) {
           if (data[field] !== undefined && data[field] !== null) {

@@ -5,7 +5,6 @@ import { handleError } from "../../errors"
 import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
 import {
   asList,
-  asRecord,
   formatSimpleValue,
   formatTimestamp,
   normalizeIdList,
@@ -17,7 +16,7 @@ import {
   truncate,
   uploadPersonaAttachments,
 } from "./helpers"
-import type { ChatSession, ChatShareResponse, ChatTurn } from "./types"
+import type { AnswerLink, ChatSession, ChatShareResponse, ChatTurn, GroupSpeech } from "./types"
 
 const DEFAULT_NON_STREAM_ASK_TIMEOUT_MS = 180_000
 const DEFAULT_SSE_ASK_IDLE_TIMEOUT_MS = 120_000
@@ -37,26 +36,24 @@ function formatSseProgress(data: unknown): string {
   return JSON.stringify(data)
 }
 
-function extractTurnText(turn: ChatTurn): string | undefined {
-  const candidates = [turn.answer, turn.reply, turn.assistant_message, turn.content]
-  for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate.length > 0) return candidate
+function formatSessionParticipants(session: ChatSession): string {
+  if (Array.isArray(session.participants) && session.participants.length > 0) {
+    return session.participants
+      .map((p) => {
+        const name = session.participant_names?.[p.persona_id]
+        return name ? `${name} (${p.persona_id})` : p.persona_id
+      })
+      .join(", ")
   }
-  return undefined
-}
-
-function extractTurnReplies(turn: ChatTurn): Array<Record<string, unknown>> {
-  if (Array.isArray(turn.responses) && turn.responses.length > 0) return turn.responses
-  if (Array.isArray(turn.replies) && turn.replies.length > 0) return turn.replies
-  if (Array.isArray(turn.persona_replies) && turn.persona_replies.length > 0) return turn.persona_replies
-  return []
+  if (session.persona_id) return session.persona_id
+  return "-"
 }
 
 function renderTurnDetail(turn: ChatTurn): void {
-  const turnId = turn.id ?? turn.turn_id
   const headerPairs: Array<[string, string]> = []
-  if (turnId) headerPairs.push(["Turn ID", turnId])
+  if (turn.id) headerPairs.push(["Turn ID", turn.id])
   if (turn.seq !== undefined && turn.seq !== null) headerPairs.push(["Seq", String(turn.seq)])
+  if (turn.kind) headerPairs.push(["Kind", turn.kind])
   if (turn.created_at) headerPairs.push(["Created", formatTimestamp(turn.created_at)])
   if (headerPairs.length > 0) {
     printKeyValue(headerPairs)
@@ -66,42 +63,37 @@ function renderTurnDetail(turn: ChatTurn): void {
     process.stdout.write(`\nQ: ${turn.question}\n`)
   }
 
-  const replies = extractTurnReplies(turn)
-  if (replies.length > 0) {
-    for (const item of replies) {
-      const speaker =
-        (typeof item["persona_name"] === "string" && item["persona_name"])
-        || (typeof item["name"] === "string" && item["name"])
-        || (typeof item["persona_id"] === "string" && item["persona_id"])
-        || "Persona"
-      const text =
-        (typeof item["answer"] === "string" && item["answer"])
-        || (typeof item["reply"] === "string" && item["reply"])
-        || (typeof item["content"] === "string" && item["content"])
-        || JSON.stringify(item)
-      process.stdout.write(`\n[${speaker}]\n${text}\n`)
-    }
-  } else {
-    const singleText = extractTurnText(turn)
-    if (singleText !== undefined) {
-      process.stdout.write(`\n${singleText}\n`)
-    } else if (headerPairs.length === 0) {
-      printObjectSummary(turn)
+  const speeches: GroupSpeech[] = Array.isArray(turn.speeches) ? turn.speeches : []
+  if (speeches.length > 0) {
+    for (const speech of speeches) {
+      const phaseTag = speech.phase ? ` · ${speech.phase}` : ""
+      const statusTag = speech.status && speech.status !== "answered" ? ` (${speech.status})` : ""
+      process.stdout.write(`\n[${speech.persona_name || speech.persona_id}${phaseTag}${statusTag}]\n${speech.answer}\n`)
     }
   }
 
-  const links = Array.isArray(turn.links)
-    ? turn.links
-    : Array.isArray(turn.citations)
-      ? turn.citations
-      : []
-  if (links.length > 0) {
+  if (typeof turn.answer === "string" && turn.answer.length > 0) {
+    if (speeches.length > 0) {
+      process.stdout.write(`\n[Summary]\n${turn.answer}\n`)
+    } else {
+      process.stdout.write(`\n${turn.answer}\n`)
+    }
+  } else if (speeches.length === 0 && headerPairs.length === 0) {
+    printObjectSummary(turn)
+  }
+
+  if (Array.isArray(turn.links) && turn.links.length > 0) {
     process.stdout.write("\nCitations:\n")
-    for (const link of links) {
-      const rec = asRecord(link)
-      const id = rec["id"] ?? rec["link_id"] ?? "-"
-      const label = rec["label"] ?? rec["title"] ?? rec["quote"] ?? rec["summary"] ?? ""
-      process.stdout.write(`  - [${String(id)}] ${truncate(label, 80)}\n`)
+    for (const link of turn.links) {
+      const label = [link.kind, link.anchor].filter(Boolean).join(": ")
+      process.stdout.write(`  - [${link.link_id}] ${truncate(label || "-", 80)}\n`)
+    }
+  }
+
+  if (Array.isArray(turn.follow_ups) && turn.follow_ups.length > 0) {
+    process.stdout.write("\nSuggested Follow-ups:\n")
+    for (const f of turn.follow_ups) {
+      process.stdout.write(`  - ${f}\n`)
     }
   }
 }
@@ -150,7 +142,7 @@ export function registerPersonaChatCommands(persona: Command): void {
         printKeyValue([
           ["Session ID", data.id],
           ["Persona ID", data.persona_id ?? personaId],
-          ["Mode", data.mode ?? data.type ?? "1v1"],
+          ...(data.version_id ? [["Version ID", data.version_id] as [string, string]] : []),
           ["Created", formatTimestamp(data.created_at)],
         ])
       } catch (err) {
@@ -178,8 +170,8 @@ export function registerPersonaChatCommands(persona: Command): void {
         success(`Group chat session started: ${data.id}`)
         printKeyValue([
           ["Session ID", data.id],
-          ["Personas", personaIds.join(", ")],
-          ["Mode", data.mode ?? data.type ?? "group"],
+          ["Kind", data.kind ?? "multi"],
+          ["Participants", formatSessionParticipants(data) !== "-" ? formatSessionParticipants(data) : personaIds.join(", ")],
           ["Created", formatTimestamp(data.created_at)],
         ])
       } catch (err) {
@@ -219,21 +211,14 @@ export function registerPersonaChatCommands(persona: Command): void {
         }
 
         printData(
-          ["Session ID", "Mode", "Title", "Personas", "Updated"],
-          items.map((s) => {
-            const personas = Array.isArray(s.personas)
-              ? s.personas.map((p) => p.name ?? p.id ?? "-").join(", ")
-              : Array.isArray(s.persona_ids)
-                ? s.persona_ids.join(", ")
-                : s.persona_id ?? "-"
-            return [
-              s.id,
-              s.mode ?? s.type ?? "-",
-              truncate(s.title ?? "-", 40),
-              truncate(personas, 36),
-              formatTimestamp(s.updated_at ?? s.created_at),
-            ]
-          }),
+          ["Session ID", "Kind", "Subject", "Participants", "Created"],
+          items.map((s) => [
+            s.id,
+            s.kind ?? "1v1",
+            truncate(s.subject ?? "-", 40),
+            truncate(formatSessionParticipants(s), 40),
+            formatTimestamp(s.created_at),
+          ]),
           data,
         )
       } catch (err) {
@@ -252,19 +237,14 @@ export function registerPersonaChatCommands(persona: Command): void {
           printJsonDocument(data)
           return
         }
-        const personas = Array.isArray(data.personas)
-          ? data.personas.map((p) => (p.name && p.id ? `${p.name} (${p.id})` : p.name ?? p.id ?? "-")).join(", ")
-          : Array.isArray(data.persona_ids)
-            ? data.persona_ids.join(", ")
-            : data.persona_id ?? "-"
         printKeyValue([
           ["Session ID", data.id ?? sessionId],
-          ["Mode", data.mode ?? data.type ?? "-"],
-          ["Title", data.title ?? "-"],
-          ["Personas", personas],
-          ...(data.turn_count !== undefined && data.turn_count !== null ? [["Turns", String(data.turn_count)] as [string, string]] : []),
+          ["Kind", data.kind ?? "1v1"],
+          ...(data.subject ? [["Subject", data.subject] as [string, string]] : []),
+          ["Participants", formatSessionParticipants(data)],
+          ...(data.version_id ? [["Version ID", data.version_id] as [string, string]] : []),
+          ...(data.can_send !== undefined ? [["Can Send", data.can_send ? "yes" : "no"] as [string, string]] : []),
           ["Created", formatTimestamp(data.created_at)],
-          ["Updated", formatTimestamp(data.updated_at)],
         ])
       } catch (err) {
         handleError(err)
@@ -313,16 +293,32 @@ export function registerPersonaChatCommands(persona: Command): void {
           return
         }
 
+        const hasFullContent = items.some((t) => typeof t.question === "string" || typeof t.answer === "string")
+        if (!hasFullContent) {
+          printData(
+            ["Seq", "Turn ID", "Created"],
+            items.map((t) => [
+              t.seq !== undefined && t.seq !== null ? String(t.seq) : "-",
+              t.id ?? "-",
+              formatTimestamp(t.created_at),
+            ]),
+            data,
+          )
+          return
+        }
+
         printData(
           ["Seq", "Turn ID", "Question", "Answer Preview", "Created"],
           items.map((t) => {
-            const replies = extractTurnReplies(t)
-            const preview = replies.length > 0
-              ? `${replies.length} persona reply(ies)`
-              : truncate(extractTurnText(t) ?? "-", 50)
+            const speeches = Array.isArray(t.speeches) ? t.speeches : []
+            const preview = typeof t.answer === "string" && t.answer
+              ? truncate(t.answer, 50)
+              : speeches.length > 0
+                ? `${speeches.length} speech(es)`
+                : "-"
             return [
               t.seq !== undefined && t.seq !== null ? String(t.seq) : "-",
-              t.id ?? t.turn_id ?? "-",
+              t.id ?? "-",
               truncate(t.question ?? "-", 40),
               preview,
               formatTimestamp(t.created_at),
@@ -446,14 +442,22 @@ export function registerPersonaChatCommands(persona: Command): void {
     .option("--json", "Output raw JSON")
     .action(async (sessionId: string, turnId: string, linkId: string, opts: { json?: boolean }) => {
       try {
-        const data = await getClient().get<Record<string, unknown>>(
+        const data = await getClient().get<AnswerLink>(
           `/personas/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/links/${encodeURIComponent(linkId)}`,
         )
         if (opts.json) {
           printJsonDocument(data)
           return
         }
-        printObjectSummary(data)
+        printKeyValue([
+          ["Link ID", data.link_id ?? linkId],
+          ["Kind", data.kind ?? "-"],
+          ...(data.anchor ? [["Anchor", data.anchor] as [string, string]] : []),
+          ...(data.stance_counts ? [["Stance Counts", formatSimpleValue(data.stance_counts)] as [string, string]] : []),
+        ])
+        if (data.payload && Object.keys(data.payload).length > 0) {
+          process.stdout.write(`\n${JSON.stringify(data.payload, null, 2)}\n`)
+        }
       } catch (err) {
         handleError(err)
       }
@@ -463,11 +467,11 @@ export function registerPersonaChatCommands(persona: Command): void {
 
   const share = chat
     .command("share")
-    .description("Create and revoke share links for chat turns")
+    .description("Create and revoke share credentials for chat turns")
 
   share
     .command("create <session-id>")
-    .description("Create a share link for selected turn IDs")
+    .description("Create a read-only share grant ({ id, token }) for selected turn IDs")
     .requiredOption("--turns <turn-ids...>", "Turn UUIDs to share (space or comma separated)")
     .option("--json", "Output raw JSON")
     .action(async (sessionId: string, opts: { turns: string[]; json?: boolean }) => {
@@ -484,12 +488,11 @@ export function registerPersonaChatCommands(persona: Command): void {
           printJsonDocument(data)
           return
         }
-        success("Share link created")
+        success("Share grant created")
         printKeyValue([
-          ["Share ID", data.id ?? data.share_id ?? "-"],
-          ["URL", data.share_url ?? data.url ?? "-"],
-          ["Turns", formatSimpleValue(data.turn_ids ?? turnIds)],
-          ...(data.expires_at ? [["Expires", formatTimestamp(data.expires_at)] as [string, string]] : []),
+          ["Share ID", data.id ?? "-"],
+          ["Token", data.token ?? "-"],
+          ["Turns", formatSimpleValue(turnIds)],
         ])
       } catch (err) {
         handleError(err)
@@ -498,7 +501,7 @@ export function registerPersonaChatCommands(persona: Command): void {
 
   share
     .command("revoke <session-id> <share-id>")
-    .description("Revoke an existing chat share link")
+    .description("Revoke an existing chat share grant")
     .option("--json", "Output raw JSON")
     .action(async (sessionId: string, shareId: string, opts: { json?: boolean }) => {
       try {

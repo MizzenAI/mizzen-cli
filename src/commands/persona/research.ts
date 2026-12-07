@@ -40,39 +40,55 @@ function isTextContentType(contentType: string): boolean {
 
 function renderResearchResult(data: Record<string, unknown>): void {
   const pairs: Array<[string, string]> = []
-  if (data["task_id"] ?? data["id"]) pairs.push(["Task ID", String(data["task_id"] ?? data["id"])])
   if (typeof data["kind"] === "string") pairs.push(["Kind", data["kind"]])
-  if (typeof data["status"] === "string") pairs.push(["Status", colorStatus(data["status"])])
-  if (typeof data["batch_thread_id"] === "string") pairs.push(["Thread ID", data["batch_thread_id"]])
-  if (typeof data["round_id"] === "string") pairs.push(["Round ID", data["round_id"]])
+  if (typeof data["project_id"] === "string" && data["project_id"]) pairs.push(["Project ID", data["project_id"]])
+  if (typeof data["objective"] === "string" && data["objective"]) pairs.push(["Objective", data["objective"]])
+  if (typeof data["question"] === "string" && data["question"]) pairs.push(["Question", data["question"]])
+  if (typeof data["target_mode"] === "string" && data["target_mode"]) pairs.push(["Target Mode", data["target_mode"]])
+  if (Array.isArray(data["questions"])) pairs.push(["Questions", String(data["questions"].length)])
+  if (Array.isArray(data["interviews"])) pairs.push(["Interviews", String(data["interviews"].length)])
   if (Array.isArray(data["materials"])) pairs.push(["Materials", String(data["materials"].length)])
-  if (typeof data["summary"] === "string" && data["summary"]) pairs.push(["Summary", data["summary"]])
+  const summary = data["batch_summary"] ?? data["summary"]
+  if (typeof summary === "string" && summary) pairs.push(["Summary", summary])
   if (pairs.length > 0) {
     printKeyValue(pairs)
   } else {
     printObjectSummary(data)
   }
 
-  const results = Array.isArray(data["results"])
-    ? data["results"]
-    : Array.isArray(data["responses"])
-      ? data["responses"]
-      : []
-  if (results.length > 0) {
+  const participants = Array.isArray(data["participants"]) ? data["participants"] : []
+  if (participants.length > 0) {
     process.stdout.write("\n")
     printData(
-      ["#", "Persona", "Status", "Output Preview"],
-      results.map((item, idx) => {
+      ["#", "Persona", "Version", "Summary"],
+      participants.map((item, idx) => {
         const rec = asRecord(item)
+        const name = rec["persona_name"] ?? rec["persona_id"] ?? "-"
+        const version = rec["version_no"] !== undefined && rec["version_no"] !== null
+          ? `v${String(rec["version_no"])}`
+          : truncate(rec["version_id"] ?? "-", 12)
         return [
           String(idx + 1),
-          truncate(rec["persona_name"] ?? rec["persona_id"] ?? "-", 32),
-          typeof rec["status"] === "string" ? colorStatus(rec["status"]) : "-",
-          truncate(rec["answer"] ?? rec["summary"] ?? rec["reply"] ?? rec["content"] ?? "-", 64),
+          truncate(name, 32),
+          version,
+          truncate(rec["summary"] ?? "-", 72),
         ]
       }),
       data,
     )
+  }
+
+  const materials = Array.isArray(data["materials"]) ? data["materials"] : []
+  if (materials.length > 0) {
+    process.stdout.write("\nMaterials:\n")
+    for (let i = 0; i < materials.length; i++) {
+      const m = asRecord(materials[i])
+      process.stdout.write(`  [${i}] ${String(m["filename"] ?? "-")} (${String(m["media_type"] ?? "-")})\n`)
+    }
+  }
+
+  if (typeof data["discussion"] === "string" && data["discussion"]) {
+    process.stdout.write(`\nDiscussion:\n${data["discussion"]}\n`)
   }
 }
 
@@ -167,7 +183,7 @@ export function registerPersonaResearchCommands(persona: Command): void {
 
   research
     .command("plan")
-    .description("Preview a batch research plan and credit estimate")
+    .description("Preview a batch Q&A execution plan or clarifying reply before running research")
     .option("--input <json>", "Batch plan request JSON string")
     .option("--file <path>", "Path to batch plan request JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
@@ -179,7 +195,23 @@ export function registerPersonaResearchCommands(persona: Command): void {
           printJsonDocument(data)
           return
         }
-        printObjectSummary(data)
+        const pairs: Array<[string, string]> = []
+        if (typeof data["action"] === "string") pairs.push(["Action", data["action"]])
+        if (typeof data["reply"] === "string" && data["reply"]) pairs.push(["Reply", data["reply"]])
+        if (Array.isArray(data["questions"])) pairs.push(["Questions", String(data["questions"].length)])
+        if (pairs.length > 0) {
+          printKeyValue(pairs)
+        } else {
+          printObjectSummary(data)
+        }
+        if (Array.isArray(data["questions"]) && data["questions"].length > 0) {
+          process.stdout.write("\nPlanned Questions:\n")
+          for (let i = 0; i < data["questions"].length; i++) {
+            const q = data["questions"][i]
+            const text = typeof q === "string" ? q : JSON.stringify(q)
+            process.stdout.write(`  ${i + 1}. ${text}\n`)
+          }
+        }
       } catch (err) {
         handleError(err)
       }
@@ -486,18 +518,25 @@ export function registerPersonaResearchCommands(persona: Command): void {
           return
         }
 
+        const headerPairs: Array<[string, string]> = []
+        if (typeof data["research_kind"] === "string") headerPairs.push(["Research Kind", data["research_kind"]])
+        if (Array.isArray(data["persona_ids"])) headerPairs.push(["Personas", String(data["persona_ids"].length)])
+        if (typeof data["can_continue"] === "boolean") headerPairs.push(["Can Continue", data["can_continue"] ? "yes" : "no"])
+        if (headerPairs.length > 0) printKeyValue(headerPairs)
+
         const items = asList<Record<string, unknown>>(data["rounds"] ?? data)
         if (items.length === 0) {
           info("No rounds found for this research task.")
           return
         }
 
+        if (headerPairs.length > 0) process.stdout.write("\n")
         printData(
           ["#", "Round ID", "Kind", "Status", "Created"],
           items.map((r, idx) => [
             String(r["round_no"] ?? r["index"] ?? idx + 1),
             String(r["id"] ?? r["round_id"] ?? "-"),
-            String(r["kind"] ?? "-"),
+            String(r["kind"] ?? data["research_kind"] ?? "-"),
             typeof r["status"] === "string" ? colorStatus(r["status"]) : "-",
             formatTimestamp(r["created_at"]),
           ]),

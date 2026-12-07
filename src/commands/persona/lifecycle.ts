@@ -156,6 +156,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         success(`Persona build queued: ${taskId}`)
         printKeyValue([
           ["Task ID", taskId],
+          ...(accepted.persona_id ? [["Persona ID", accepted.persona_id] as [string, string]] : []),
           ["Status", colorStatus(accepted.status ?? "queued")],
         ])
         if (taskId !== "-") {
@@ -209,7 +210,17 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
           return
         }
 
-        printObjectSummary(data)
+        const pairs: Array<[string, string]> = []
+        if (typeof data["base_version_id"] === "string") pairs.push(["Base Version", data["base_version_id"]])
+        if (Array.isArray(data["sample_ids"])) pairs.push(["Final Samples", String(data["sample_ids"].length)])
+        if (Array.isArray(data["added_ids"])) pairs.push(["Added", String(data["added_ids"].length)])
+        if (Array.isArray(data["removed_ids"])) pairs.push(["Removed", String(data["removed_ids"].length)])
+        if (Array.isArray(data["manual_ids"])) pairs.push(["Manual", String(data["manual_ids"].length)])
+        if (pairs.length > 0) {
+          printKeyValue(pairs)
+        } else {
+          printObjectSummary(data)
+        }
       } catch (err) {
         handleError(err)
       }
@@ -281,7 +292,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         const taskId = accepted.task_id ?? accepted.id ?? "-"
         success(`Persona update queued: ${taskId}`)
         printKeyValue([
-          ["Persona ID", personaId],
+          ["Persona ID", accepted.persona_id ?? personaId],
           ["Task ID", taskId],
           ["Status", colorStatus(accepted.status ?? "queued")],
         ])
@@ -357,18 +368,39 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
           return
         }
 
+        const headerPairs: Array<[string, string]> = []
+        if (typeof data["status"] === "string") headerPairs.push(["Status", colorStatus(data["status"])])
+        if (typeof data["total_samples"] === "number") headerPairs.push(["Total Samples", String(data["total_samples"])])
+        if (typeof data["sampled_count"] === "number") headerPairs.push(["Sampled", String(data["sampled_count"])])
+        if (Array.isArray(data["dimensions_used"]) && data["dimensions_used"].length > 0) {
+          headerPairs.push(["Dimensions", data["dimensions_used"].join(", ")])
+        }
+        if (typeof data["estimated_outlier_count"] === "number") {
+          headerPairs.push(["Est. Outliers", String(data["estimated_outlier_count"])])
+        }
+        if (typeof data["rationale"] === "string" && data["rationale"]) {
+          headerPairs.push(["Rationale", truncate(data["rationale"], 120)])
+        }
+        if (headerPairs.length > 0) printKeyValue(headerPairs)
+
         const archetypes = asList<Record<string, unknown>>(data["archetypes"] ?? data["groups"] ?? data)
         if (archetypes.length > 0) {
+          if (headerPairs.length > 0) process.stdout.write("\n")
           printData(
-            ["#", "Name", "Description"],
+            ["ID", "Name", "Est. Count", "Summary"],
             archetypes.map((item, idx) => [
-              String(idx + 1),
-              truncate(item["name"] ?? item["label"] ?? item["title"] ?? "-", 36),
-              truncate(item["description"] ?? item["summary"] ?? formatSimpleValue(item["traits"]), 72),
+              String(item["archetype_id"] ?? idx + 1),
+              truncate(item["name"] ?? item["label"] ?? item["title"] ?? "-", 32),
+              item["estimated_total_count"] !== undefined
+                ? String(item["estimated_total_count"])
+                : item["estimated_count_in_sample"] !== undefined
+                  ? String(item["estimated_count_in_sample"])
+                  : "-",
+              truncate(item["summary"] ?? item["description"] ?? formatSimpleValue(item["dimensions"]), 68),
             ]),
             data,
           )
-        } else {
+        } else if (headerPairs.length === 0) {
           printObjectSummary(data)
         }
       } catch (err) {
@@ -518,7 +550,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         const accepted = await client.post<AsyncTaskAccepted>(`/personas/grouping/${encodeURIComponent(taskId)}/confirm`, body)
 
         if (opts.wait) {
-          const followUpTaskId = accepted.task_id ?? accepted.id ?? taskId
+          const followUpTaskId = extractTaskId(accepted)
           const task = await waitForPersonaTask(client, followUpTaskId, waitOpts)
           if (opts.json) {
             printJsonDocument(task)
@@ -533,7 +565,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
           printJsonDocument(accepted)
           return
         }
-        const followUpTaskId = accepted.task_id ?? accepted.id ?? taskId
+        const followUpTaskId = extractTaskId(accepted)
         success(`Grouping confirmed; batch build queued: ${followUpTaskId}`)
         printKeyValue([
           ["Task ID", followUpTaskId],

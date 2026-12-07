@@ -17,12 +17,19 @@ import {
 } from "./helpers"
 import type {
   PersonaBackground,
+  PersonaBackgroundUpdateResponse,
   PersonaCatalogResponse,
   PersonaDetail,
   PersonaListResponse,
+  PersonaStatusResponse,
   PersonaVersionDetail,
   PersonaVersionSummary,
 } from "./types"
+
+function formatReadableId(value: number | string | null | undefined): string {
+  if (value === undefined || value === null || value === "") return "-"
+  return String(value)
+}
 
 function formatGroupTags(tags: unknown): string {
   if (!Array.isArray(tags) || tags.length === 0) return "-"
@@ -101,7 +108,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
           ["ID", "Readable ID", "Name", "Status", "Current Version"],
           items.map((item) => [
             item.id,
-            item.readable_id ?? "-",
+            formatReadableId(item.readable_id),
             truncate(item.name, 40),
             colorStatus(item.status),
             item.current_version_id ?? "-",
@@ -122,13 +129,13 @@ export function registerPersonaAssetCommands(persona: Command): void {
     .option("--search <query>", "Search text")
     .option("--project-id <id>", "Filter by project UUID (repeatable)", collectOption, [])
     .option("--stale [bool]", "Filter stale personas (true/false)")
-    .option("--sort <sort>", "Sort order")
+    .option("--sort <sort>", "Sort order: recent, newest, name")
     .option("--tag-id <id>", "Filter by tag UUID")
     .option("--tag-value <value>", "Tag filter value")
-    .option("--tag-op <op>", "Tag filter operator")
-    .option("--tag-max <value>", "Tag filter upper bound")
+    .option("--tag-op <op>", "Tag filter operator: eq, contains, gte, lte, gt, lt, between")
+    .option("--tag-max <value>", "Tag filter upper bound (for between)")
     .option("--tag-rules <json>", "Structured tag filter rules JSON")
-    .option("--tag-relation <relation>", "Logical relation between tag rules")
+    .option("--tag-relation <relation>", "Logical relation between tag rules: and, or")
     .option("--current-only [bool]", "Only include current personas (true/false)")
     .option("--page <n>", "Page number")
     .option("--page-size <n>", "Page size")
@@ -191,17 +198,24 @@ export function registerPersonaAssetCommands(persona: Command): void {
           ["ID", "Readable ID", "Name", "Status", "Stale", "Members", "Updated"],
           items.map((item) => [
             item.id,
-            item.readable_id ?? "-",
+            formatReadableId(item.readable_id),
             truncate(item.name, 40),
             colorStatus(item.status),
-            item.stale === undefined || item.stale === null ? "-" : item.stale ? "yes" : "no",
+            item.stale !== undefined && item.stale !== null
+              ? item.stale ? "yes" : "no"
+              : item.stale_since ? "yes" : "-",
             String(item.member_count ?? item.sample_count ?? "-"),
             formatTimestamp(item.updated_at ?? item.created_at),
           ]),
           data,
         )
-        if (data.total !== undefined && data.total !== null) {
-          info(`Page ${data.page ?? 1} · Total: ${data.total}`)
+        const summaryParts = [
+          `Total: ${data.total}`,
+          data.current_count !== undefined && data.current_count !== null ? `Current: ${data.current_count}` : undefined,
+          data.pending_updates !== undefined && data.pending_updates !== null ? `Pending updates: ${data.pending_updates}` : undefined,
+        ].filter(Boolean)
+        if (summaryParts.length > 0) {
+          info(summaryParts.join(" · "))
         }
       } catch (err) {
         handleError(err)
@@ -222,25 +236,15 @@ export function registerPersonaAssetCommands(persona: Command): void {
 
         const pairs: Array<[string, string]> = [
           ["ID", data.id ?? personaId],
-          ["Readable ID", data.readable_id ?? "-"],
+          ["Readable ID", formatReadableId(data.readable_id)],
           ["Name", data.name ?? "-"],
           ["Status", colorStatus(data.status ?? "-")],
           ["Current Version", data.current_version_id ?? "-"],
         ]
-        if (data.stale !== undefined && data.stale !== null) {
-          pairs.push(["Stale", data.stale ? "yes" : "no"])
+        if (data.stale_since) pairs.push(["Stale Since", formatTimestamp(data.stale_since)])
+        if (data.stale_reason && Object.keys(data.stale_reason).length > 0) {
+          pairs.push(["Stale Reason", formatSimpleValue(data.stale_reason)])
         }
-        if (data.member_count !== undefined && data.member_count !== null) {
-          pairs.push(["Members", String(data.member_count)])
-        } else if (data.sample_count !== undefined && data.sample_count !== null) {
-          pairs.push(["Samples", String(data.sample_count)])
-        }
-        if (data.version_count !== undefined && data.version_count !== null) {
-          pairs.push(["Versions", String(data.version_count)])
-        }
-        if (data.description) pairs.push(["Description", data.description])
-        if (data.created_at) pairs.push(["Created", formatTimestamp(data.created_at)])
-        if (data.updated_at) pairs.push(["Updated", formatTimestamp(data.updated_at)])
 
         printKeyValue(pairs)
       } catch (err) {
@@ -273,12 +277,10 @@ export function registerPersonaAssetCommands(persona: Command): void {
         }
 
         printData(
-          ["Version ID", "Version #", "Status", "Members", "Created"],
+          ["Version ID", "Version #", "Created"],
           items.map((v) => [
             v.id,
             v.version_no !== undefined && v.version_no !== null ? `v${v.version_no}` : "-",
-            v.status ? colorStatus(v.status) : "-",
-            String(v.member_count ?? v.sample_count ?? "-"),
             formatTimestamp(v.created_at),
           ]),
           data,
@@ -345,15 +347,18 @@ export function registerPersonaAssetCommands(persona: Command): void {
             `Refusing to disable persona ${personaId} without confirmation. Re-run with --yes to confirm.`,
           )
         }
-        const data = await getClient().post<Record<string, unknown>>(`/personas/${encodeURIComponent(personaId)}/disable`)
+        const data = await getClient().post<PersonaStatusResponse>(
+          `/personas/${encodeURIComponent(personaId)}/disable`,
+        )
         if (opts.json) {
-          printJsonDocument(Object.keys(data).length > 0 ? data : { disabled: true, persona_id: personaId })
+          printJsonDocument(data)
           return
         }
-        success(`Persona ${personaId} disabled`)
-        if (typeof data["status"] === "string") {
-          printKeyValue([["Status", colorStatus(data["status"])]])
-        }
+        success(`Persona ${data.persona_id ?? personaId} disabled`)
+        printKeyValue([
+          ["Persona ID", data.persona_id ?? personaId],
+          ["Status", colorStatus(data.status ?? "disabled")],
+        ])
       } catch (err) {
         handleError(err)
       }
@@ -371,12 +376,20 @@ export function registerPersonaAssetCommands(persona: Command): void {
             `Refusing to delete persona ${personaId} without confirmation. Re-run with --yes to confirm.`,
           )
         }
-        const data = await getClient().delete<Record<string, unknown>>(`/personas/${encodeURIComponent(personaId)}`)
+        const data = await getClient().delete<PersonaStatusResponse>(
+          `/personas/${encodeURIComponent(personaId)}`,
+        )
         if (opts.json) {
-          printJsonDocument(Object.keys(data).length > 0 ? data : { deleted: true, persona_id: personaId })
+          printJsonDocument(
+            data && Object.keys(data).length > 0 ? data : { persona_id: personaId, status: "deleted" },
+          )
           return
         }
-        success(`Persona ${personaId} deleted`)
+        success(`Persona ${data.persona_id ?? personaId} deleted`)
+        printKeyValue([
+          ["Persona ID", data.persona_id ?? personaId],
+          ["Status", colorStatus(data.status ?? "deleted")],
+        ])
       } catch (err) {
         handleError(err)
       }
@@ -394,15 +407,21 @@ export function registerPersonaAssetCommands(persona: Command): void {
     .option("--json", "Output raw JSON")
     .action(async (personaId: string, opts: { json?: boolean }) => {
       try {
-        const data = await getClient().get<PersonaBackground>(`/personas/${encodeURIComponent(personaId)}/background`)
+        const data = await getClient().get<PersonaBackground | null>(
+          `/personas/${encodeURIComponent(personaId)}/background`,
+        )
         if (opts.json) {
           printJsonDocument(data)
           return
         }
+        if (data === null || data === undefined) {
+          info(`No background configured for persona ${personaId}.`)
+          return
+        }
         printKeyValue([
-          ["Persona ID", data.persona_id ?? personaId],
+          ["Persona ID", personaId],
+          ["Revision", data.revision !== undefined ? String(data.revision) : "-"],
           ["Enabled", data.enabled ? "yes" : "no"],
-          ...(data.updated_at ? [["Updated", formatTimestamp(data.updated_at)] as [string, string]] : []),
         ])
         if (data.content) {
           process.stdout.write(`\n${data.content}\n`)
@@ -451,19 +470,26 @@ export function registerPersonaAssetCommands(persona: Command): void {
           if (personaIds.length > 1) {
             throw new Error("Batch background update requires --content <text> or --file <path>")
           }
-          const current = await client.get<PersonaBackground>(`/personas/${encodeURIComponent(personaIds[0]!)}/background`)
+          const current = await client.get<PersonaBackground | null>(
+            `/personas/${encodeURIComponent(personaIds[0]!)}/background`,
+          )
+          if (current === null || current === undefined) {
+            throw new Error(
+              `Persona ${personaIds[0]} has no existing background yet; provide --content <text> or --file <path>`,
+            )
+          }
           content = current.content ?? ""
           enabled = Boolean(opts.enabled && !opts.disabled)
         }
 
-        let data: Record<string, unknown>
+        let revisions: PersonaBackgroundUpdateResponse
         if (personaIds.length === 1) {
-          data = await client.put<Record<string, unknown>>(`/personas/${encodeURIComponent(personaIds[0]!)}/background`, {
-            content,
-            enabled,
-          })
+          revisions = await client.put<PersonaBackgroundUpdateResponse>(
+            `/personas/${encodeURIComponent(personaIds[0]!)}/background`,
+            { content, enabled },
+          )
         } else {
-          data = await client.put<Record<string, unknown>>("/personas/backgrounds", {
+          revisions = await client.put<PersonaBackgroundUpdateResponse>("/personas/backgrounds", {
             persona_ids: personaIds,
             content,
             enabled,
@@ -471,7 +497,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
         }
 
         if (opts.json) {
-          printJsonDocument(data)
+          printJsonDocument(revisions)
           return
         }
         success(
@@ -479,11 +505,28 @@ export function registerPersonaAssetCommands(persona: Command): void {
             ? `Updated background for persona ${personaIds[0]}`
             : `Updated background for ${personaIds.length} personas`,
         )
-        printKeyValue([
-          ["Personas", personaIds.join(", ")],
-          ["Enabled", formatSimpleValue(data["enabled"] ?? enabled)],
-          ["Length", `${content.length} chars`],
-        ])
+        const revEntries = Object.entries(revisions)
+        if (personaIds.length === 1) {
+          const singleRev = revisions[personaIds[0]!] ?? revEntries[0]?.[1]
+          printKeyValue([
+            ["Persona ID", personaIds[0]!],
+            ["Revision", singleRev !== undefined ? String(singleRev) : "-"],
+            ["Enabled", enabled ? "yes" : "no"],
+            ["Length", `${content.length} chars`],
+          ])
+        } else if (revEntries.length > 0) {
+          printData(
+            ["Persona ID", "Revision", "Enabled"],
+            revEntries.map(([id, rev]) => [id, String(rev), enabled ? "yes" : "no"]),
+            revisions,
+          )
+        } else {
+          printKeyValue([
+            ["Personas", personaIds.join(", ")],
+            ["Enabled", enabled ? "yes" : "no"],
+            ["Length", `${content.length} chars`],
+          ])
+        }
       } catch (err) {
         handleError(err)
       }

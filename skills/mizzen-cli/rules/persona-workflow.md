@@ -35,10 +35,10 @@
 ### 强制执行顺序
 
 1. 先查看可用余额（可选但推荐）：`mizzen-cli credits`。
-2. 调用预估接口：
-   - 构建 / 更新 / 分群确认：`mizzen-cli persona estimate --kind build|update|grouping_confirm --sample-ids <ids...> [--group-count <n>] --include-balance --json`（或 `--input/--file` 传完整预估体）。
-   - 批量研究：`mizzen-cli persona research plan --input '<json>' --json`（或 `persona estimate --input '<json>' --json`）。
-3. **向用户清晰展示**：目标样本数 / 画像数、预计消耗积分、当前可用积分余额。
+2. 调用预估 / 规划接口：
+   - 构建 / 更新 / 分群确认：`mizzen-cli persona estimate --kind build|update|grouping_confirm --sample-ids <ids...> [--group-count <n>] --include-balance --json`（或 `--input/--file` 传完整预估体，返回 `min_credits` / `max_credits` / `available_credits` / `sufficient`）。
+   - 批量研究：先调用 `mizzen-cli persona estimate --input '<json>' --json` 预估积分；若为自然语言 `batch_qa`，另可调用 `mizzen-cli persona research plan --input '<json>' --json` 预览拆题规划（`action` 与 `questions`）。
+3. **向用户清晰展示**：目标样本数 / 画像数、预计消耗积分区间（`min_credits` ~ `max_credits`）、当前可用积分余额（`available_credits`）与是否充足（`sufficient`）。
 4. **等待用户明确同意后**，再执行真正的提交命令。严禁跳过估分或替用户自动拍板扣费。
 
 > 若接口返回 `402` 或余额不足错误码，不要盲目重试，立即提示用户检查 `mizzen-cli credits` 并充值。
@@ -57,11 +57,11 @@ CLI 会主动拦截缺少 `--yes` 的调用。Agent 必须先向用户展示即�
 ## 4. API Key 隔离与结果分享语义
 
 - 通过 Open API / CLI 使用 API Key 创建的**对话会话（`persona chat`）与批量研究（`persona research`）与 Web 控制台相互隔离**，默认不会出现在 Web 端个人对话/研究列表中。
-- 若用户希望把 CLI 中某次 Persona 对话结果分享给团队成员在浏览器中查看，必须显式创建分享链接：
+- 若用户希望把 CLI 中某次 Persona 对话结果分享给团队成员只读查看，必须显式创建分享凭据（返回 `{ id, token }`）：
   ```bash
   mizzen-cli persona chat share create <session-id> --turns <turn-id-1> <turn-id-2>
   ```
-- 如需撤回公开访问，执行：
+- 如需撤回公开访问，执行（需要 `persona:delete` 权限）：
   ```bash
   mizzen-cli persona chat share revoke <session-id> <share-id>
   ```

@@ -235,7 +235,7 @@ describe("persona asset, version, and background commands", () => {
   test("list sends repeated sample_ids and emits valid JSON with --json", async () => {
     replies.push({
       body: {
-        items: [{ id: "p1", readable_id: "P-1", name: "咖啡重度用户", status: "ready", current_version_id: "v1" }],
+        items: [{ id: "p1", readable_id: 101, name: "咖啡重度用户", status: "ready", current_version_id: "v1" }],
         next_after: "cursor-2",
         total: 12,
       },
@@ -247,12 +247,30 @@ describe("persona asset, version, and background commands", () => {
     expect(u.searchParams.get("limit")).toBe("5")
     expect(u.searchParams.get("after")).toBe("cursor-1")
     expect(u.searchParams.getAll("sample_ids")).toEqual(["s1", "s2"])
-    expect(JSON.parse(stdout).items[0].id).toBe("p1")
+    expect(JSON.parse(stdout).items[0].readable_id).toBe(101)
+
+    // Verify human table handles integer readable_id cleanly
+    stdout = ""
+    replies.push({
+      body: {
+        items: [{ id: "p1", readable_id: 101, name: "咖啡重度用户", status: "ready", current_version_id: "v1" }],
+        next_after: null,
+        total: 1,
+      },
+    })
+    await run("list")
+    expect(stdout).toContain("101")
   })
 
-  test("catalog sends repeated project_id and filter params", async () => {
+  test("catalog sends repeated project_id and renders real OpenPersonaCatalogResponse", async () => {
     replies.push({
-      body: { items: [{ id: "p1", name: "A", status: "ready", stale: true }], total: 1, page: 2, page_size: 10 },
+      body: {
+        items: [{ id: "p1", readable_id: 7, name: "A", status: "ready", stale: true }],
+        total: 1,
+        pending_updates: 2,
+        current_count: 1,
+        page_size: 10,
+      },
     })
     await run(
       "catalog",
@@ -260,6 +278,9 @@ describe("persona asset, version, and background commands", () => {
       "--project-id", "proj-1",
       "--project-id", "proj-2",
       "--stale",
+      "--sort", "recent",
+      "--tag-op", "eq",
+      "--tag-relation", "and",
       "--current-only", "false",
       "--tag-rules", '[{"tag_id":"t1"}]',
       "--page", "2",
@@ -270,10 +291,13 @@ describe("persona asset, version, and background commands", () => {
     expect(u.pathname).toBe("/open/v1/personas/catalog")
     expect(u.searchParams.getAll("project_id")).toEqual(["proj-1", "proj-2"])
     expect(u.searchParams.get("stale")).toBe("true")
+    expect(u.searchParams.get("sort")).toBe("recent")
+    expect(u.searchParams.get("tag_op")).toBe("eq")
+    expect(u.searchParams.get("tag_relation")).toBe("and")
     expect(u.searchParams.get("current_only")).toBe("false")
     expect(u.searchParams.get("page")).toBe("2")
     expect(u.searchParams.get("page_size")).toBe("10")
-    expect(JSON.parse(stdout).total).toBe(1)
+    expect(JSON.parse(stdout)).toMatchObject({ total: 1, pending_updates: 2, current_count: 1, page_size: 10 })
   })
 
   test("portrait resolves current_version_id when version-id is omitted", async () => {
@@ -289,53 +313,100 @@ describe("persona asset, version, and background commands", () => {
     expect(JSON.parse(stdout).version_no).toBe(3)
   })
 
-  test("disable and delete block without --yes and succeed with --yes", async () => {
+  test("disable and delete block without --yes and return { persona_id, status } with --yes", async () => {
     await expect(run("disable", "p1")).rejects.toThrow("exit:1")
     await expect(run("delete", "p1")).rejects.toThrow("exit:1")
     expect(calls).toHaveLength(0)
     expect(stderr).toContain("--yes")
 
-    replies.push({ body: { status: "disabled" } }, { status: 204, body: {} })
+    replies.push(
+      { body: { persona_id: "p1", status: "disabled" } },
+      { body: { persona_id: "p1", status: "deleted" } },
+    )
     await run("disable", "p1", "--yes", "--json")
+    expect(JSON.parse(stdout)).toEqual({ persona_id: "p1", status: "disabled" })
+
+    stdout = ""
     await run("delete", "p1", "--yes", "--json")
+    expect(JSON.parse(stdout)).toEqual({ persona_id: "p1", status: "deleted" })
     expect(calls.map((c) => [c.method, new URL(c.url).pathname])).toEqual([
       ["POST", "/open/v1/personas/p1/disable"],
       ["DELETE", "/open/v1/personas/p1"],
     ])
   })
 
-  test("background set routes single vs batch PUT and preserves content on toggle", async () => {
+  test("background get handles null response and background set handles revision map response", async () => {
+    // GET background returns null
+    replies.push({ body: null }, { body: null })
+    await run("background", "get", "p-empty")
+    expect(stderr).toContain("No background configured")
+    stdout = ""
+    await run("background", "get", "p-empty", "--json")
+    expect(stdout.trim()).toBe("null")
+
+    // Toggle without content when background is null fails cleanly
+    replies.push({ body: null })
+    await expect(run("background", "set", "p-empty", "--disabled")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("no existing background")
+
+    // Toggle single persona preserves content and prints revision from { "<id>": revision }
+    stdout = ""
     replies.push(
-      { body: { content: "Keep me", enabled: true } },
-      { body: { content: "Keep me", enabled: false } },
-      { body: { updated: 2 } },
+      { body: { revision: 2, content: "Keep me", enabled: true } },
+      { body: { p1: 3 } },
+      { body: { p1: 4, p2: 1 } },
     )
     await run("background", "set", "p1", "--disabled")
-    expect(calls[0]?.method).toBe("GET")
-    expect(calls[1]?.method).toBe("PUT")
-    expect(new URL(calls[1]!.url).pathname).toBe("/open/v1/personas/p1/background")
-    expect(calls[1]?.body).toEqual({ content: "Keep me", enabled: false })
+    expect(calls[3]?.method).toBe("GET")
+    expect(calls[4]?.method).toBe("PUT")
+    expect(new URL(calls[4]!.url).pathname).toBe("/open/v1/personas/p1/background")
+    expect(calls[4]?.body).toEqual({ content: "Keep me", enabled: false })
+    expect(stdout).toContain("3")
 
+    stdout = ""
     await run("background", "set", "p1", "p2", "--content", "New shared context", "--enabled", "--json")
-    expect(calls[2]?.method).toBe("PUT")
-    expect(new URL(calls[2]!.url).pathname).toBe("/open/v1/personas/backgrounds")
-    expect(calls[2]?.body).toEqual({
+    expect(calls[5]?.method).toBe("PUT")
+    expect(new URL(calls[5]!.url).pathname).toBe("/open/v1/personas/backgrounds")
+    expect(calls[5]?.body).toEqual({
       persona_ids: ["p1", "p2"],
       content: "New shared context",
       enabled: true,
     })
+    expect(JSON.parse(stdout)).toEqual({ p1: 4, p2: 1 })
   })
 })
 
 describe("persona sample, estimate, build, update, and grouping commands", () => {
-  test("sample projects, tags, and search hit expected endpoints", async () => {
+  test("sample projects, tags, and search match exact backend schemas", async () => {
     replies.push(
       { body: { items: [{ id: "proj-1", title: "Coffee Study" }] } },
-      { body: { items: [{ id: "tag-1", name: "Age", value_type: "enum", options: ["18-24", "25-34"] }] } },
+      {
+        body: {
+          items: [{
+            id: "tag-1",
+            version: 1,
+            official: true,
+            source_version: null,
+            name: "Age",
+            theme: "Demographics",
+            value_type: "single",
+            options: ["18-24", "25-34"],
+            definition: "Age bracket",
+            allow_inference: false,
+          }],
+        },
+      },
       { body: { items: [{ id: "s1", name: "Alice" }], next_after: null, total: 1 } },
     )
     await run("sample", "projects")
+    expect(stdout).toContain("Coffee Study")
+
+    stdout = ""
     await run("sample", "tags")
+    expect(stdout).toContain("Demographics")
+    expect(stdout).toContain("18-24, 25-34")
+
+    stdout = ""
     await run("sample", "search", "--project-id", "proj-1", "--search", "latte", "--include-inferred", "--limit", "20", "--json")
 
     expect(new URL(calls[0]!.url).pathname).toBe("/open/v1/personas/samples/projects")
@@ -350,10 +421,28 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     })
   })
 
-  test("estimate supports both shortcut flags and raw --input JSON", async () => {
+  test("estimate supports both shortcut flags and raw --input JSON with real CreditEstimate response", async () => {
     replies.push(
-      { body: { estimated_credits: 45, available_credits: 500 } },
-      { body: { estimated_credits: 120 } },
+      {
+        body: {
+          kind: "exact_formula",
+          min_credits: 45,
+          max_credits: 45,
+          record_count: 2,
+          group_count: 3,
+          available_credits: 500,
+          sufficient: true,
+          billing_channel: "wallet",
+        },
+      },
+      {
+        body: {
+          kind: "range",
+          min_credits: 80,
+          max_credits: 120,
+          sufficient: true,
+        },
+      },
     )
     await run("estimate", "--kind", "grouping_confirm", "--sample-ids", "s1", "s2", "--group-count", "3", "--include-balance", "--json")
     expect(new URL(calls[0]!.url).pathname).toBe("/open/v1/personas/estimates")
@@ -363,9 +452,13 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
       group_count: 3,
       include_balance: true,
     })
+    expect(JSON.parse(stdout).sufficient).toBe(true)
 
+    stdout = ""
     await run("estimate", "--input", '{"kind":"research","persona_ids":["p1"]}')
     expect(calls[1]?.body).toEqual({ kind: "research", persona_ids: ["p1"] })
+    expect(stdout).toContain("Min Credits")
+    expect(stdout).toContain("120")
   })
 
   test("build sends strict brief + auto idempotency_key and supports --wait", async () => {
@@ -406,13 +499,24 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     })
   })
 
-  test("grouping explore, start --wait (fetches proposal), and confirm work end-to-end", async () => {
+  test("grouping explore, start --wait (fetches proposal), and confirm --wait ({ task_id }) work end-to-end", async () => {
     replies.push(
-      { body: { archetypes: [{ name: "Budget", description: "Price first" }] } },
-      { status: 202, body: { task_id: "t-grp-1", status: "queued" } },
+      {
+        body: {
+          status: "ok",
+          total_samples: 10,
+          sampled_count: 10,
+          dimensions_used: ["price", "frequency"],
+          archetypes: [{ archetype_id: "arch-1", name: "Budget", summary: "Price first", estimated_total_count: 6 }],
+          estimated_outlier_count: 0,
+          rationale: "Clear separation",
+        },
+      },
+      { status: 202, body: { task_id: "t-grp-1" } },
       { body: { id: "t-grp-1", status: "succeeded" } },
       { body: { task_id: "t-grp-1", status: "awaiting_confirmation", proposal_id: "prop-1", groups: [{ name: "G1", sample_ids: ["s1", "s2"] }] } },
-      { status: 202, body: { task_id: "t-batch-1", status: "queued" } },
+      { status: 202, body: { task_id: "t-batch-1" } },
+      { body: { id: "t-batch-1", kind: "batch_build", status: "succeeded", result: { persona_ids: ["p-new-1"] } } },
     )
 
     await run("grouping", "explore", "--sample-ids", "s1", "s2", "--focus-dimensions", "price", "frequency", "--target-cluster-count", "3")
@@ -422,6 +526,8 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
       focus_dimensions: ["price", "frequency"],
       target_cluster_count: 3,
     })
+    expect(stdout).toContain("arch-1")
+    expect(stdout).toContain("Clear separation")
 
     stdout = ""
     await run("grouping", "start", "--sample-ids", "s1", "s2", "--auto-explore", "--wait", "--poll-interval", "0.01", "--json")
@@ -432,12 +538,15 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(new URL(calls[3]!.url).pathname).toBe("/open/v1/personas/grouping/t-grp-1")
     expect(JSON.parse(stdout).proposal_id).toBe("prop-1")
 
-    await run("grouping", "confirm", "t-grp-1", "--input", '{"proposal_id":"prop-1","groups":[{"name":"G1","sample_ids":["s1","s2"]}]}')
+    stdout = ""
+    await run("grouping", "confirm", "t-grp-1", "--input", '{"proposal_id":"prop-1","groups":[{"name":"G1","sample_ids":["s1","s2"]}]}', "--wait", "--poll-interval", "0.01", "--json")
     expect(new URL(calls[4]!.url).pathname).toBe("/open/v1/personas/grouping/t-grp-1/confirm")
     expect(calls[4]?.body).toEqual({
       proposal_id: "prop-1",
       groups: [{ name: "G1", sample_ids: ["s1", "s2"] }],
     })
+    expect(new URL(calls[5]!.url).pathname).toBe("/open/v1/personas/tasks/t-batch-1")
+    expect(JSON.parse(stdout).id).toBe("t-batch-1")
   })
 })
 
@@ -504,23 +613,61 @@ describe("persona attachment, chat, research, and task commands", () => {
     expect(JSON.parse(stdout).answer).toBe("Non-stream reply")
   })
 
-  test("chat session lifecycle, link, and share create/revoke", async () => {
+  test("chat session lifecycle, group speeches, link, and share { id, token } create/revoke", async () => {
     replies.push(
-      { body: { id: "sess-1", persona_id: "p1" } },
-      { body: { id: "sess-g", persona_ids: ["p1", "p2"] } },
-      { body: { id: "link-1", quote: "Original interview quote" } },
-      { body: { id: "share-1", share_url: "https://mizzen.top/share/s1", turn_ids: ["t1"] } },
+      { body: { id: "sess-1", persona_id: "p1", version_id: "v1", created_at: "2026-12-07T00:00:00Z" } },
+      {
+        body: {
+          id: "sess-g",
+          kind: "multi",
+          participants: [{ persona_id: "p1", version_id: "v1" }, { persona_id: "p2", version_id: "v2" }],
+          participant_names: { p1: "Alice", p2: "Bob" },
+          created_at: "2026-12-07T00:00:00Z",
+        },
+      },
+      {
+        body: {
+          id: "turn-g1",
+          seq: 1,
+          kind: "multi",
+          question: "Thoughts?",
+          answer: "Overall positive",
+          speeches: [
+            { persona_id: "p1", version_id: "v1", persona_name: "Alice", answer: "I like it", status: "answered", phase: "independent" },
+          ],
+          links: [{ link_id: "link-1", kind: "evidence", anchor: "quote-1" }],
+          attachments: [],
+        },
+      },
+      { body: { link_id: "link-1", kind: "evidence", anchor: "quote-1", payload: { quote: "Original interview quote" } } },
+      { body: { id: "share-1", token: "tok_secret_123" } },
       { status: 204, body: {} },
     )
     await run("chat", "start", "p1")
     await run("chat", "group", "p1", "p2")
+    expect(stdout).toContain("Alice (p1)")
+
+    stdout = ""
+    await run("chat", "turn", "sess-g", "turn-g1")
+    expect(stdout).toContain("[Alice · independent]")
+    expect(stdout).toContain("I like it")
+    expect(stdout).toContain("[link-1] evidence: quote-1")
+
+    stdout = ""
     await run("chat", "link", "sess-1", "t1", "link-1", "--json")
+    expect(JSON.parse(stdout).link_id).toBe("link-1")
+
+    stdout = ""
     await run("chat", "share", "create", "sess-1", "--turns", "t1")
+    expect(stdout).toContain("share-1")
+    expect(stdout).toContain("tok_secret_123")
+
     await run("chat", "share", "revoke", "sess-1", "share-1")
 
     expect(calls.map((c) => [c.method, new URL(c.url).pathname])).toEqual([
       ["POST", "/open/v1/personas/p1/sessions"],
       ["POST", "/open/v1/personas/group-sessions"],
+      ["GET", "/open/v1/personas/sessions/sess-g/turns/turn-g1"],
       ["GET", "/open/v1/personas/sessions/sess-1/turns/t1/links/link-1"],
       ["POST", "/open/v1/personas/sessions/sess-1/shares"],
       ["DELETE", "/open/v1/personas/sessions/sess-1/shares/share-1"],
@@ -589,6 +736,45 @@ describe("persona attachment, chat, research, and task commands", () => {
     })
   })
 
+  test("research plan, get, and rounds render exact backend schemas", async () => {
+    replies.push(
+      { body: { action: "run_batch_answer", questions: ["Q1?", { question: "Q2?", mode: "rating", minimum: 1, maximum: 5 }] } },
+      {
+        body: {
+          kind: "batch_qa",
+          project_id: null,
+          participants: [{ persona_id: "p1", version_id: "v1", version_no: 2, persona_name: "Alice", summary: "Prefers annual plan" }],
+          batch_summary: "Most prefer annual billing",
+          materials: [{ filename: "pricing.png", media_type: "image/png" }],
+        },
+      },
+      {
+        body: {
+          research_kind: "batch_qa",
+          persona_ids: ["p1"],
+          participants: [],
+          rounds: [{ id: "round-1", round_no: 1, status: "succeeded", created_at: "2026-12-07T00:00:00Z" }],
+          can_continue: true,
+        },
+      },
+    )
+
+    await run("research", "plan", "--input", '{"prompt":"Evaluate pricing"}')
+    expect(stdout).toContain("run_batch_answer")
+    expect(stdout).toContain("Q1?")
+
+    stdout = ""
+    await run("research", "get", "t-res-1")
+    expect(stdout).toContain("Alice")
+    expect(stdout).toContain("Prefers annual plan")
+    expect(stdout).toContain("[0] pricing.png (image/png)")
+
+    stdout = ""
+    await run("research", "rounds", "t-res-1")
+    expect(stdout).toContain("Can Continue")
+    expect(stdout).toContain("round-1")
+  })
+
   test("research material saves binary with --output and prints text without --output", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-persona-mat-"))
     const outPath = join(dir, "chart.png")
@@ -618,12 +804,12 @@ describe("persona attachment, chat, research, and task commands", () => {
 
   test("task list/get/usage/retry/cancel hit expected endpoints and surface error hints", async () => {
     replies.push(
-      { body: { items: [{ id: "t1", kind: "research", status: "running", progress: 40 }] } },
+      { body: [{ id: "t1", kind: "research", status: "running", progress: 40 }] },
       { body: { id: "t1", kind: "research", status: "running", stage: "interviewing", progress: 40 } },
       { body: { total_credits: 12.5, input_tokens: 1000 } },
-      { body: { id: "t1", status: "queued" } },
-      { body: { id: "t1", status: "cancelled" } },
-      { status: 403, body: { error: { code: 403, error_code: "persona_not_enabled", message: "Persona disabled" } } },
+      { body: { task_id: "t1", status: "queued", generation: 2 } },
+      { body: { task_id: "t1", status: "cancelled", generation: 2 } },
+      { status: 404, body: { error: { code: 404, error_code: "persona_not_enabled", message: "Persona disabled" } } },
     )
 
     await run("task", "list", "--research-only", "--limit", "5", "--json")
@@ -634,7 +820,10 @@ describe("persona attachment, chat, research, and task commands", () => {
 
     await run("task", "get", "t1")
     await run("task", "usage", "t1")
+    stdout = ""
     await run("task", "retry", "t1")
+    expect(stdout).toContain("Generation")
+    expect(stdout).toContain("2")
     await run("task", "cancel", "t1")
     expect(calls.slice(1, 5).map((c) => [c.method, new URL(c.url).pathname])).toEqual([
       ["GET", "/open/v1/personas/tasks/t1"],
