@@ -1,0 +1,368 @@
+# persona 用户画像（Persona）全生命周期参考
+
+管理 Persona 资产、版本与对话背景、样本查询与积分预估、构建/更新/自动分群、附件直传、1v1 与群聊对话、溯源与分享、批量研究及异步任务。
+
+> 执行扣费或破坏性操作前，务必先阅读 [persona-workflow.md](../rules/persona-workflow.md)。
+
+## 通用约定
+
+- **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，不污染 `stdout`。
+- **JSON 输入**：支持 `--input '<json>'` 或 `--file <path>`（`<path>` 为 `-` 时从 `stdin` 读取 JSON），两者互斥。
+- **幂等键**：`build`、`update run`、`grouping start`、`research run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
+- **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。
+
+---
+
+## 1. 资产、版本与对话背景
+
+### 命令清单
+
+```bash
+# 列出 Persona
+mizzen-cli persona list [--name <name>] [--after <cursor>] [--limit <n>] [--sample-ids <ids...>] [--json]
+
+# 检索与筛选 Persona 目录（--project-id 可重复传入）
+mizzen-cli persona catalog \
+  [--search <query>] [--project-id <id>] [--stale [true|false]] [--sort <sort>] \
+  [--tag-id <id>] [--tag-value <val>] [--tag-op <op>] [--tag-max <val>] \
+  [--tag-rules '<json>'] [--tag-relation <and|or>] [--current-only [true|false]] \
+  [--page <n>] [--page-size <n>] [--json]
+
+# 查看 Persona 详情
+mizzen-cli persona get <persona-id> [--json]
+
+# 查看版本历史
+mizzen-cli persona versions <persona-id> [--limit <n>] [--json]
+
+# 查看画像详情（省略 version-id 时自动取 current_version_id）
+mizzen-cli persona portrait <persona-id> [version-id] [--include-sources] [--json]
+
+# 停用 / 删除 Persona（必须显式传 --yes，缺省直接拒绝）
+mizzen-cli persona disable <persona-id> --yes [--json]
+mizzen-cli persona delete <persona-id> --yes [--json]
+
+# 查看 / 设置对话背景（单个走单条 PUT，多个走批量 PUT）
+mizzen-cli persona background get <persona-id> [--json]
+mizzen-cli persona background set <persona-ids...> [--content <text> | --file <path>] [--enabled | --disabled] [--json]
+```
+
+> `persona background set` 仅传单个 `persona-id` 且只传 `--enabled` / `--disabled` 时，会自动保留现有 `content`；批量设置多个 Persona 时必须提供 `--content` 或 `--file`。
+
+---
+
+## 2. 样本辅助查询、搜索与积分预估
+
+```bash
+# 列出可用样本项目与标签定义
+mizzen-cli persona sample projects [--json]
+mizzen-cli persona sample tags [--json]
+
+# 搜索样本（支持快捷参数与完整 SampleQuery JSON）
+mizzen-cli persona sample search \
+  [--search <query>] [--project-id <id>] [--sample-ids <ids...>] \
+  [--match <all|any>] [--include-inferred [true|false]] \
+  [--after <cursor>] [--limit <n>] [--input '<json>' | --file <path>] [--json]
+
+# 积分预估（快捷模式或任意估分 JSON）
+mizzen-cli persona estimate \
+  --kind <build|update|grouping_confirm> --sample-ids <ids...> [--group-count <n>] [--include-balance] [--json]
+mizzen-cli persona estimate --input '<json>' [--json]
+mizzen-cli persona estimate --file estimate.json [--json]
+```
+
+### `SampleQuery` JSON 模板
+
+```json
+{
+  "search": "咖啡",
+  "project_ids": ["00000000-0000-4000-8000-000000000001"],
+  "match": "all",
+  "include_inferred": true,
+  "conditions": [
+    {
+      "tag_id": "00000000-0000-4000-8000-000000000010",
+      "op": "in",
+      "values": ["25-34"]
+    }
+  ]
+}
+```
+
+---
+
+## 3. 构建、更新与自动分群
+
+```bash
+# 构建新 Persona（异步 202）
+mizzen-cli persona build \
+  --name "高频外卖白领" --sample-ids <s1> <s2> <s3> \
+  [--purpose "<研究目的>"] [--focus "<重点关注>"] \
+  [--input '<json>' | --file <path>] [--idempotency-key <key>] \
+  [--wait] [--poll-interval 2] [--wait-timeout 600] [--json]
+
+# 预览 Persona 更新样本差异
+mizzen-cli persona update preview <persona-id> \
+  [--include <ids...>] [--exclude <ids...>] [--include-sources] \
+  [--input '<json>' | --file <path>] [--json]
+
+# 执行 Persona 更新（异步 202）
+mizzen-cli persona update run <persona-id> \
+  --base-version <version-id> --sample-ids <s1> <s2> \
+  [--purpose "<目的>"] [--focus "<重点>"] \
+  [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
+
+# 同步探索原型聚类（后端最长 135s，CLI 自动设置 180s 超时）
+mizzen-cli persona grouping explore \
+  --sample-ids <s1> <s2> <s3> <s4> \
+  [--focus-dimensions "价格敏感度" "使用频次"] [--target-cluster-count 3] \
+  [--tag-ids <t1>] [--request "<方向>"] [--allow-outliers true] \
+  [--input '<json>' | --file <path>] [--json]
+
+# 启动异步自动分群（--wait 完成后自动拉取分群草案）
+mizzen-cli persona grouping start \
+  --sample-ids <s1> <s2> <s3> <s4> [--request "<分群需求>"] [--auto-explore] \
+  [--tag-ids <t1>] [--focus-dimensions "..."] [--target-cluster-count 3] \
+  [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
+
+# 查看分群草案与状态
+mizzen-cli persona grouping get <task-id> [--json]
+
+# 确认分群并批量构建 Persona（异步 202）
+mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>) [--wait] [--json]
+```
+
+### `BuildRequest` JSON 模板
+
+> 后端 `BuildBrief` 严格校验 `extra=forbid` 且 `strict=True`，仅允许 `purpose` 与 `focus` 两个字符串键（均默认 `""`，最长 2000 字符）；`sample_ids` 与 `sample_query` 互斥二选一。
+
+```json
+{
+  "name": "高频外卖白领",
+  "sample_ids": [
+    "00000000-0000-4000-8000-000000000101",
+    "00000000-0000-4000-8000-000000000102"
+  ],
+  "brief": {
+    "purpose": "探索工作日晚餐外卖决策",
+    "focus": "配送时效与满减敏感度"
+  },
+  "idempotency_key": "可选，不传由 CLI 自动生成 UUIDv4"
+}
+```
+
+### `GroupingRequest` JSON 模板
+
+> 后端 `GroupingRequest` 严格校验 `extra=forbid` 且 `strict=True`：`sample_ids` 与 `sample_query` 互斥二选一；`confirmed_archetypes`、`auto_explore: true`、非空 `request` 三者至少提供其一；`target_cluster_count` 为 `2..8` 整数。
+
+```json
+{
+  "sample_ids": [
+    "00000000-0000-4000-8000-000000000101",
+    "00000000-0000-4000-8000-000000000102",
+    "00000000-0000-4000-8000-000000000103",
+    "00000000-0000-4000-8000-000000000104"
+  ],
+  "request": "按消费频次和价格敏感度分层",
+  "auto_explore": true,
+  "target_cluster_count": 3,
+  "focus_dimensions": ["消费频次", "价格敏感度"],
+  "allow_outliers": true
+}
+```
+
+### `GroupingConfirmation` JSON 模板
+
+```json
+{
+  "proposal_id": "00000000-0000-4000-8000-000000000201",
+  "groups": [
+    {
+      "name": "高性价比实用派",
+      "sample_ids": [
+        "00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000102"
+      ]
+    },
+    {
+      "name": "品质尝鲜派",
+      "sample_ids": [
+        "00000000-0000-4000-8000-000000000103",
+        "00000000-0000-4000-8000-000000000104"
+      ]
+    }
+  ],
+  "unassigned_ids": [],
+  "brief": {
+    "purpose": "新品上市人群定位",
+    "focus": "购买触发点与替代方案"
+  }
+}
+```
+
+---
+
+## 4. 附件直传、1v1 与群聊对话、溯源与分享
+
+### 附件限制
+
+支持 15 种文件类型，单文件非空且上限 **20MB**：
+- 图片：`.jpg`/`.jpeg` (`image/jpeg`)、`.png` (`image/png`)、`.webp` (`image/webp`)
+- 音频：`.mp3` (`audio/mpeg`)、`.m4a` (`audio/mp4`)、`.wav` (`audio/wav`)、`.webm` (`audio/webm`)
+- 文档：`.pdf` (`application/pdf`)、`.doc` (`application/msword`)、`.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`)、`.xlsx` (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`)、`.pptx` (`application/vnd.openxmlformats-officedocument.presentationml.presentation`)、`.txt` (`text/plain`)、`.csv` (`text/csv`)、`.md` (`text/markdown`)
+
+### 命令清单
+
+```bash
+# 签名并直传附件，输出 { attachments: [{ filename, media_type, object_key }] }
+mizzen-cli persona attachment upload <files...> [--json]
+
+# 开启 1v1 / 群聊会话
+mizzen-cli persona chat start <persona-id> [--json]
+mizzen-cli persona chat group <persona-ids...> [--json]
+
+# 查看会话与历史轮次
+mizzen-cli persona chat list [--persona-id <id>] [--before-id <id>] [--limit <n>] [--json]
+mizzen-cli persona chat get <session-id> [--json]
+mizzen-cli persona chat turns <session-id> [--after-seq <n>] [--limit <n>] [--full] [--json]
+mizzen-cli persona chat turn <session-id> <turn-id> [--json]
+
+# 提问（默认 SSE 流式保活，进度输出到 stderr；question 放在 --attach 之前；传 '-' 从 stdin 读问题）
+mizzen-cli persona chat ask <session-id> "<question>" \
+  [--attach <files...>] [--personas <ids...>] [--request-id <uuid>] \
+  [--no-stream] [--timeout <seconds>] [--json]
+
+# 查看回答中的原始访谈溯源引用
+mizzen-cli persona chat link <session-id> <turn-id> <link-id> [--json]
+
+# 创建与撤销分享链接
+mizzen-cli persona chat share create <session-id> --turns <turn-ids...> [--json]
+mizzen-cli persona chat share revoke <session-id> <share-id> [--json]
+```
+
+> 使用 `--attach <files...>` 时请把 `<question>` 写在 `--attach` 前面，避免 `<files...>` 贪婪吞并问题参数。
+
+---
+
+## 5. 批量研究（Research）
+
+```bash
+# 列出可用于模拟访谈的项目
+mizzen-cli persona research projects [--after <cursor>] [--limit <n>] [--json]
+
+# 预览批量研究计划与积分
+mizzen-cli persona research plan (--input '<json>' | --file <path>) [--json]
+
+# 完整 JSON 提交批量研究
+mizzen-cli persona research run (--input '<json>' | --file <path>) \
+  [--idempotency-key <key>] [--wait] [--poll-interval 2] [--wait-timeout 600] [--json]
+
+# 快捷入口 1：模拟访谈
+mizzen-cli persona research interview \
+  --project-id <uuid> --personas <ids...> [--focus <questions...>] \
+  [--batch-thread-id <uuid>] [--previous-round-id <uuid>] [--idempotency-key <key>] [--wait] [--json]
+
+# 快捷入口 2：批量问答（--prompt 与 --question 互斥；--format/--reply-only/--attach 仅限 --prompt）
+mizzen-cli persona research ask \
+  --personas <ids...> (--prompt "<text>" | --question "<q1>" "<q2>") \
+  [--format <auto|open|single|multiple|rating|numeric|ranking>] [--reply-only] [--attach <files...>] \
+  [--batch-thread-id <uuid>] [--previous-round-id <uuid>] [--idempotency-key <key>] [--wait] [--json]
+
+# 快捷入口 3：产品评测
+mizzen-cli persona research review \
+  --personas <ids...> --objective "<text>" --question "<text>" \
+  [--mode <single|compare|version>] [--discuss] [--attach <files...>] \
+  [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
+
+# 查询研究结果、轮次与下载二进制素材
+mizzen-cli persona research get <task-id> [--json]
+mizzen-cli persona research rounds <task-id> [--json]
+mizzen-cli persona research material <task-id> <index> [-o, --output <path>] [--json]
+```
+
+### 3 种 `ResearchRequest` JSON 模板
+
+#### 1) 模拟访谈（`kind: "interview"`）
+```json
+{
+  "persona_ids": ["00000000-0000-4000-8000-000000000301"],
+  "spec": {
+    "kind": "interview",
+    "project_id": "00000000-0000-4000-8000-000000000401",
+    "report_focus_questions": ["价格接受区间是多少？", "最看重哪项核心权益？"]
+  }
+}
+```
+
+#### 2) 批量问答（`kind: "batch_qa"`）
+> `questions` 与 `prompt` 互斥二选一；`answer_format`、`confirmed_questions`、`reply_only`、`attachments` 仅在传 `prompt` 时允许。`questions` 数组元素支持三种形式：纯字符串（开放题）、选择/排序题对象（`mode: "single"|"multiple"|"ranking"`，`options` 2..7 项且不得包含 `"依据不足"`）、打分/数值题对象（`mode: "rating"|"numeric"`，`rating` 必须传 `minimum < maximum`）。
+
+```json
+{
+  "persona_ids": [
+    "00000000-0000-4000-8000-000000000301",
+    "00000000-0000-4000-8000-000000000302"
+  ],
+  "spec": {
+    "kind": "batch_qa",
+    "questions": [
+      "你为什么会在工作日点外卖？",
+      {
+        "question": "你最看重哪一项优惠方式？",
+        "mode": "single",
+        "options": ["满减券", "免配送费", "会员折扣"]
+      },
+      {
+        "question": "你对 19 元/月免配送会员的购买意愿打几分？",
+        "mode": "rating",
+        "minimum": 1,
+        "maximum": 5
+      }
+    ]
+  }
+}
+```
+
+#### 3) 产品评测（`kind: "product_review"`）
+```json
+{
+  "persona_ids": [
+    "00000000-0000-4000-8000-000000000301",
+    "00000000-0000-4000-8000-000000000302"
+  ],
+  "spec": {
+    "kind": "product_review",
+    "objective": "评估两版首页首屏转化吸引力",
+    "question": "对比方案 A 和方案 B，你更倾向点击哪一个？原因是什么？",
+    "target_mode": "compare",
+    "discuss": true,
+    "attachments": [
+      {
+        "filename": "home-a.png",
+        "media_type": "image/png",
+        "object_key": "personas/attachments/..."
+      }
+    ]
+  }
+}
+```
+
+---
+
+## 6. 异步任务与用量
+
+```bash
+mizzen-cli persona task list [--limit <n>] [--research-only] [--json]
+mizzen-cli persona task get <task-id> [--json]
+mizzen-cli persona task usage <task-id> [--json]
+mizzen-cli persona task retry <task-id> [--json]
+mizzen-cli persona task cancel <task-id> [--json]
+```
+
+## 常见错误码指引
+
+| 错误码 / 状态 | 含义 | 处理建议 |
+|--------------|------|----------|
+| `persona_not_enabled` | 当前工作区未开通 Persona 功能 | 联系工作区管理员开通 Persona 权限 |
+| `READONLY_MODE` | 工作区处于只读模式 | 当前禁止写入、构建、对话和研究操作，待解除只读后重试 |
+| `persona_not_available` | Persona 已停用、已删除或尚未就绪 | 运行 `mizzen-cli persona list` 核对可用画像及状态 |
+| `402` / `insufficient_credits` | 积分余额不足 | 运行 `mizzen-cli credits` 检查余额并充值 |

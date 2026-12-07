@@ -81,6 +81,29 @@ export function publishValidationDetails(details: unknown): string {
   return lines.join("\n")
 }
 
+export function personaErrorHint(err: ApiError): string | undefined {
+  const code = err.code?.toLowerCase()
+  if (code === "persona_not_enabled") {
+    return "Persona is not enabled for this workspace. Contact your workspace administrator to enable Persona."
+  }
+  if (code === "readonly_mode") {
+    return "Workspace is in read-only mode. Write, build, chat, and research operations are currently disabled."
+  }
+  if (code === "persona_not_available") {
+    return "This persona is not available (disabled, deleted, or not ready). Run `mizzen-cli persona list` to inspect available personas."
+  }
+  if (
+    err.status === 402
+    || code === "insufficient_credits"
+    || code === "insufficient_balance"
+    || code === "wallet_insufficient_balance"
+    || code === "credits_insufficient"
+  ) {
+    return "Insufficient credits. Check your balance with `mizzen-cli credits` or top up your workspace wallet."
+  }
+  return undefined
+}
+
 export function handleError(err: unknown): never {
   if (err instanceof ApiError) {
     if (err.status === 401) {
@@ -94,6 +117,8 @@ export function handleError(err: unknown): never {
     if (translations) error(translations)
     const validation = publishValidationDetails(err.details)
     if (validation) error(validation)
+    const hint = personaErrorHint(err)
+    if (hint) process.stderr.write(`Hint: ${hint}\n`)
   } else if (err instanceof Error) {
     error(err.message)
   } else {

@@ -1,7 +1,7 @@
 {
   "name": "@mizzenai/cli",
   "version": "0.2.1",
-  "description": "Mizzen CLI — manage interviews, study guides and conversation data from the command line",
+  "description": "Mizzen CLI — manage interviews, study guides, conversation data and personas from the command line",
   "type": "module",
   "bin": {
     "mizzen-cli": "dist/index.js"
