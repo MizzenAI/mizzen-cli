@@ -12,6 +12,7 @@ import { registerOutlineCommand } from "./commands/questions"
 import { registerInsightsCommand } from "./commands/insights"
 import { registerMediaCommand } from "./commands/media"
 import { registerWalletCommand } from "./commands/wallet"
+import { registerPersonaCommand } from "./commands/persona"
 import { checkForUpdate, runUpdateWorkerIfRequested } from "./update-notifier"
 import { setUpdateNotice, updateWarningMessage, warning, wasUpdateNoticeIncluded } from "./output"
 
@@ -39,7 +40,7 @@ function createProgram(version: string): Command {
 
   const program = new Command()
     .name("mizzen-cli")
-    .description(`Mizzen CLI — Manage interviews, study guides and conversation data\n\n  ${buildStatusLine()}`)
+    .description(`Mizzen CLI — Manage interviews, study guides, conversation data and personas\n\n  ${buildStatusLine()}`)
     .version(version, "-v, --version")
 
   registerAuthCommand(program)
@@ -48,6 +49,7 @@ function createProgram(version: string): Command {
   registerConversationsCommand(program)
   registerInsightsCommand(program)
   registerMediaCommand(program)
+  registerPersonaCommand(program)
   registerWalletCommand(program)
   registerConfigCommand(program)
 

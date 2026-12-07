@@ -1,7 +1,14 @@
-import { describe, expect, test } from "bun:test"
-import { formatStructuredDetail } from "./client"
-import { afterEach, spyOn, mock } from "bun:test"
-import { ApiError, MizzenClient } from "./client"
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import {
+  ApiError,
+  formatStructuredDetail,
+  MizzenClient,
+  parseContentDispositionFilename,
+  setClientVersion,
+  SseParser,
+  UpgradeRequiredError,
+} from "./client"
+import { personaErrorHint } from "./errors"
 import * as config from "./config"
 import * as auth from "./auth"
 import { ConfigSchema } from "./types/config"
@@ -80,4 +87,202 @@ test("extracts error_code and structured detail from backend-api http_exception_
     )
     expect((error as ApiError).details).toEqual(details)
   }
+})
+
+function sseStreamFromChunks(chunks: Array<string | Uint8Array>, delayMs = 0): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder()
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      for (const chunk of chunks) {
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs))
+        controller.enqueue(typeof chunk === "string" ? encoder.encode(chunk) : chunk)
+      }
+      controller.close()
+    },
+  })
+}
+
+describe("MizzenClient query params, SSE, and binary responses", () => {
+  test("serializes repeated query parameters and supports post params + timeout", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    let capturedUrl = ""
+    let capturedSignal: AbortSignal | null | undefined
+    spyOn(globalThis, "fetch").mockImplementation((async (url: URL | RequestInfo, init?: RequestInit) => {
+      capturedUrl = String(url)
+      capturedSignal = init?.signal
+      return Response.json({ items: [] })
+    }) as typeof fetch)
+
+    await new MizzenClient().get("/personas", { sample_ids: ["s1", "s2"], limit: 10 })
+    expect(capturedUrl).toBe("https://api.mizzen.top/open/v1/personas?sample_ids=s1&sample_ids=s2&limit=10")
+
+    await new MizzenClient().post("/personas/grouping/explore", { sample_ids: ["s1", "s2"] }, { params: { fast: true }, timeoutMs: 180_000 })
+    expect(capturedUrl).toBe("https://api.mizzen.top/open/v1/personas/grouping/explore?fast=true")
+    expect(capturedSignal).toBeDefined()
+  })
+
+  test("postSse parses normal stream, ignores keepalives, handles CRLF + split chunks + UTF-8", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    setClientVersion("0.2.1")
+
+    const utf8Turn = new TextEncoder().encode('id: 42\r\nevent: turn\r\ndata: {"id":"t1",\r\ndata: "answer":"你好世界"}\r\n\r\n')
+    const splitAt = utf8Turn.indexOf(0xe4) + 1 // Split right inside 3-byte UTF-8 sequence for "你"
+
+    const stream = sseStreamFromChunks([
+      "event: started\r\ndata: {\"request_id\":\"r1\"}\r",
+      "\n\r\n: keepalive\n",
+      "event: progress\ndata: {\"stage\":\"thinking\"}\n\n",
+      utf8Turn.slice(0, splitAt),
+      utf8Turn.slice(splitAt),
+    ])
+
+    spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    )
+
+    const seen: Array<{ event: string; data: unknown; id?: string }> = []
+    const result = await new MizzenClient().postSse<{ id: string; answer: string }>(
+      "/personas/sessions/s1/turns",
+      { request_id: "r1", question: "hi" },
+      {
+        params: { stream: true },
+        onEvent: (event, data, id) => seen.push({ event, data, ...(id ? { id } : {}) }),
+      },
+    )
+
+    expect(result).toEqual({ id: "t1", answer: "你好世界" })
+    expect(seen).toEqual([
+      { event: "started", data: { request_id: "r1" } },
+      { event: "progress", data: { stage: "thinking" } },
+      { event: "turn", data: { id: "t1", answer: "你好世界" }, id: "42" },
+    ])
+  })
+
+  test("postSse converts error event to ApiError with status and details", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    const stream = sseStreamFromChunks([
+      "event: started\ndata: {}\n\n",
+      'event: error\ndata: {"status":402,"detail":{"error_code":"insufficient_credits","message":"Not enough credits"}}\n\n',
+    ])
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status: 200 }))
+
+    try {
+      await new MizzenClient().postSse("/personas/sessions/s1/turns", { request_id: "r1", question: "hi" })
+      throw new Error("Expected ApiError")
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError)
+      const apiErr = err as ApiError
+      expect(apiErr.status).toBe(402)
+      expect(apiErr.code).toBe("insufficient_credits")
+      expect(apiErr.detail).toContain("Not enough credits")
+    }
+  })
+
+  test("postSse throws ApiError when stream closes before receiving turn event", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    const stream = sseStreamFromChunks([
+      "event: started\ndata: {}\n\n",
+      "event: progress\ndata: {\"stage\":\"running\"}\n\n",
+    ])
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status: 200 }))
+
+    await expect(
+      new MizzenClient().postSse("/personas/sessions/s1/turns", { request_id: "r1", question: "hi" }),
+    ).rejects.toThrow("closed unexpectedly")
+  })
+
+  test("postSse enforces X-Min-CLI-Version header", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    setClientVersion("0.2.1")
+    const stream = sseStreamFromChunks(['event: turn\ndata: {"id":"t1"}\n\n'])
+    spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(stream, { status: 200, headers: { "X-Min-CLI-Version": "9.0.0" } }),
+    )
+
+    await expect(
+      new MizzenClient().postSse("/personas/sessions/s1/turns", {}),
+    ).rejects.toBeInstanceOf(UpgradeRequiredError)
+  })
+
+  test("postSse times out when idle beyond idleTimeoutMs", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    spyOn(globalThis, "fetch").mockImplementation(((_url: URL | RequestInfo, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"))
+        })
+      })
+    }) as typeof fetch)
+
+    await expect(
+      new MizzenClient().postSse("/personas/sessions/s1/turns", {}, { idleTimeoutMs: 25 }),
+    ).rejects.toThrow("timed out")
+  })
+
+  test("postSse resets idle timer on keepalive chunks", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    const stream = sseStreamFromChunks(
+      [
+        ": keepalive\n",
+        ": keepalive\n",
+        ": keepalive\n",
+        'event: turn\ndata: {"id":"t-keep"}\n\n',
+      ],
+      20,
+    )
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status: 200 }))
+
+    const result = await new MizzenClient().postSse<{ id: string }>(
+      "/personas/sessions/s1/turns",
+      {},
+      { idleTimeoutMs: 60 },
+    )
+    expect(result).toEqual({ id: "t-keep" })
+  })
+
+  test("SseParser ignores comment-only blocks and preserves raw string data", () => {
+    const parser = new SseParser()
+    const events: Array<{ event: string; data: unknown }> = []
+    parser.feed(": keepalive\n\nevent: progress\ndata: plain text\n\n", (evt) => events.push(evt))
+    expect(events).toEqual([{ event: "progress", data: "plain text" }])
+  })
+
+  test("getBinary returns bytes, contentType, and sanitized filename", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    setClientVersion("0.2.1")
+    const bytes = new Uint8Array([137, 80, 78, 71])
+    spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(bytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Content-Disposition": "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95%20chart.png",
+        },
+      }),
+    )
+
+    const res = await new MizzenClient().getBinary("/personas/research/t1/materials/0")
+    expect(res.contentType).toBe("image/png")
+    expect(res.filename).toBe("测试 chart.png")
+    expect(Array.from(res.data)).toEqual([137, 80, 78, 71])
+    expect(parseContentDispositionFilename('attachment; filename="../../evil.pdf"')).toBe("evil.pdf")
+  })
+})
+
+describe("personaErrorHint", () => {
+  test("returns actionable hints for persona and credit errors only", () => {
+    expect(personaErrorHint(new ApiError(403, "disabled", { error_code: "persona_not_enabled" }))).toContain("not enabled")
+    expect(personaErrorHint(new ApiError(403, "readonly", { error_code: "READONLY_MODE" }))).toContain("read-only")
+    expect(personaErrorHint(new ApiError(409, "unavailable", { error_code: "persona_not_available" }))).toContain("persona list")
+    expect(personaErrorHint(new ApiError(402, "insufficient"))).toContain("mizzen-cli credits")
+    expect(personaErrorHint(new ApiError(404, "not found", { error_code: "not_found" }))).toBeUndefined()
+  })
 })

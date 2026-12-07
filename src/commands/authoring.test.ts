@@ -300,16 +300,20 @@ describe("interview lifecycle, collaboration link and credits", () => {
     expect(calls).toHaveLength(0)
   })
 
-  test("credits prints the balance and explains a missing scope", async () => {
-    responses.push({
-      body: {
-        credits: 1200.5, frozen_credits: 200, available_credits: 1000.5, unbilled_credits: 0.5,
-        effective_credits: 1000, bonus_credits: 0, bonus_expires_at: null, currency: "CNY",
-      },
-    })
+  test("credits prints the balance, supports --json, and explains a missing scope", async () => {
+    const wallet = {
+      credits: 1200.5, frozen_credits: 200, available_credits: 1000.5, unbilled_credits: 0.5,
+      effective_credits: 1000, bonus_credits: 0, bonus_expires_at: null, currency: "CNY",
+    }
+    responses.push({ body: wallet }, { body: wallet })
     await run("credits")
     expect(path(calls[0])).toBe("/open/v1/wallet")
     expect(stdout).toContain("1,000")
+
+    stdout = ""
+    await run("credits", "--json")
+    expect(path(calls[1])).toBe("/open/v1/wallet")
+    expect(JSON.parse(stdout)).toEqual(wallet)
 
     responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "api_scope_missing" } } })
     await expect(run("credits")).rejects.toThrow("exit:1")

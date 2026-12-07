@@ -69,7 +69,8 @@ Agent 会分步引导你完成整个过程 — 理解目标、设计大纲、确
 | **甄别设计** | 意图伪装、选项分散、陷阱选项，防止受访者作弊 |
 | **追问策略** | 开放题支持 none / light / heavy / timed；timed 可设置时间预算 |
 | **访谈指引** | 开放题的 AI 主持人追问方向引导 |
-| **CLI 参考** | 完整命令参考，覆盖访谈、题目、条件逻辑、素材、协作者、积分、对话、洞察报告 |
+| **Persona 研究工作流** | ID 溯源、积分预估护栏、破坏性操作确认、API Key 隔离与异步任务模式 |
+| **CLI 参考** | 完整命令参考，覆盖访谈、题目、条件逻辑、素材、协作者、积分、对话、洞察报告、Persona |
 
 ### CLI 命令概览
 
@@ -82,6 +83,7 @@ Agent 会分步引导你完成整个过程 — 理解目标、设计大纲、确
 | 💰 积分 | `credits` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
+| 🧑 Persona | `persona list/catalog/get/versions/portrait/disable/delete`, `background`, `sample`, `estimate`, `build`, `update`, `grouping`, `attachment`, `chat`, `research`, `task` |
 | 🔑 认证 | `set-key`, `status`, `clear` |
 | ⚙️ 配置 | `show`, `set`, `reset` |
 
@@ -98,7 +100,8 @@ rules/question-design.md      # 题型选择与写作规范
 rules/screening.md            # 甄别题设计与意图伪装
 rules/follow-up.md            # 追问深度策略
 rules/instructions.md         # 条件逻辑与追问引导
-references/                   # CLI 命令参考 (interview/outline/conversation/insight/auth-config)
+rules/persona-workflow.md     # Persona 全生命周期工作流与积分护栏
+references/                   # CLI 命令参考 (interview/outline/conversation/insight/persona/auth-config)
 ```
 
 ---

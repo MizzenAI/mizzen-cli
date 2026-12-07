@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  Mizzen 命令行工具 + AI Agent 技能包 — 通过命令行管理用户研究访谈，内置访谈设计方法论。
+  Mizzen 命令行工具 + AI Agent 技能包 — 通过命令行管理用户研究访谈与 AI Persona 画像，内置访谈设计与 Persona 研究方法论。
 </p>
 
 <p align="center">
@@ -93,6 +93,17 @@ mizzen-cli conversation transcript <slug> 1
 
 # 生成洞察报告
 mizzen-cli insight generate <slug>
+
+# 查看与构建 Persona 画像、对话与批量研究
+mizzen-cli credits --json
+mizzen-cli persona list
+mizzen-cli persona sample projects
+mizzen-cli persona estimate --kind build --sample-ids <sample-id-1> <sample-id-2> --include-balance
+mizzen-cli persona build --name "高频外卖白领" --sample-ids <sample-id-1> <sample-id-2> --wait
+mizzen-cli persona chat start <persona-id>
+mizzen-cli persona chat group <persona-id-1> <persona-id-2> --kind group_discussion
+mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反应是什么？"
+mizzen-cli persona research plan --input '{"persona_ids":["<persona-id-1>","<persona-id-2>"],"spec":{"kind":"batch_qa","prompt":"评估会员年卡权益吸引力"}}' --json
 ```
 
 ---
@@ -108,7 +119,8 @@ mizzen-cli insight generate <slug>
 | **甄别设计** | 意图伪装、选项分散、陷阱选项，防止受访者作弊 |
 | **追问策略** | 开放题支持 none / light / heavy / timed；timed 可设置时间预算 |
 | **访谈指引** | 开放题的 AI 主持人追问方向引导 |
-| **CLI 参考** | 完整命令参考，覆盖访谈、题目、对话、洞察报告 |
+| **Persona 研究工作流** | ID 溯源、积分预估护栏、破坏性操作确认、API Key 隔离与异步任务模式 |
+| **CLI 参考** | 完整命令参考，覆盖访谈、题目、对话、洞察报告与 Persona 全生命周期 |
 
 ---
 
@@ -120,9 +132,10 @@ mizzen-cli insight generate <slug>
 | 🤝 协作者 | `interview collab show/set/reset-password` |
 | 📝 大纲管理 | `show`, `section add/update/delete/reorder`, `question add/update/delete/reorder`（含 `--logic` 条件逻辑、`--attach` 附件）, `question option add/update/delete/reorder` |
 | 🖼️ 素材 | `media upload` |
-| 💰 积分 | `credits` |
+| 💰 积分 | `credits [--json]` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
+| 🧑 Persona | `persona list/catalog/get/versions/portrait/disable/delete`, `background get/set`, `sample projects/tags/search`, `estimate`, `build`, `update preview/run`, `grouping explore/start/get/confirm`, `attachment upload`, `chat start/group [--kind]/list/get/turns/turn/ask/link/share`, `research projects/plan/run/interview/ask/review/get/rounds/material`, `task list/get/usage/retry/cancel` |
 | 🔑 认证 | `set-key`, `status`, `clear` |
 | ⚙️ 配置 | `show`, `set`, `reset` |
 
@@ -148,11 +161,13 @@ skills/mizzen-cli/
     screening.md                     # 甄别题设计与意图伪装
     follow-up.md                     # 追问深度策略
     instructions.md                  # 条件逻辑与追问引导
+    persona-workflow.md              # Persona 全生命周期工作流与积分护栏
   references/
     interview.md                     # 访谈管理 CLI 命令参考
     outline.md                       # 大纲/题目 CLI 命令参考
     conversation.md                  # 对话数据 CLI 命令参考
     insight.md                       # 洞察报告 CLI 命令参考
+    persona.md                       # Persona 全生命周期 CLI 命令参考
     auth-config.md                   # 认证与配置 CLI 命令参考
 ```
 

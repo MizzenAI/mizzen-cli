@@ -1,11 +1,12 @@
 ---
 name: mizzen-cli
 description: |
-  AI 访谈设计与管理技能。通过 Mizzen CLI 创建和管理用户研究访谈。
+  AI 访谈设计与用户画像（Persona）研究技能。通过 Mizzen CLI 创建和管理用户研究访谈，并构建、更新、对话及批量研究 AI Persona。
   触发词: mizzen, mizzen-cli, create interview, design study guide, user research, user interview, 用户访谈, 访谈设计,
   study guide, 调研, 创建访谈, 设计大纲, research interview, screener design,
-  采访, 问卷, 做个调研, 做个访谈, 出几道题, 设计问卷, 做用研, 出题, 设计几个问题.
-  核心能力: 访谈创建、大纲设计、题目设计、甄别筛选、对话数据获取。
+  采访, 问卷, 做个调研, 做个访谈, 出几道题, 设计问卷, 做用研, 出题, 设计几个问题,
+  persona, 用户画像, 虚拟用户, 模拟访谈, 自动分群, 画像对话, 群聊画像, 批量研究, 产品评测.
+  核心能力: 访谈创建、大纲设计、题目设计、甄别筛选、对话数据获取、Persona 构建与更新、自动分群、1v1/群聊对话、批量研究。
 ---
 
 # Mizzen CLI Skill
@@ -26,6 +27,7 @@ JSON 输出中的 `_notice.update` 是 CLI 的版本通知，不是业务数据�
 - **Question**：题目，由 `question_id` 标识。类型：`open_ended` / `multiple_choice` / `scale` / `submission` / `cascading` / `matrix` / `ranking` / `proportion` / `statement`
 - **Conversation**：一次对话（一个受访者的完整访谈过程），由 `readable_id` 标识
 - **Insight**：洞察报告，基于多个已完成对话的 AI 分析
+- **Persona**：基于真实访谈样本构建的 AI 用户画像，由 `persona_id` 标识，包含多版本画像（`version_id`）、对话背景、1v1/群聊会话（`session_id`）、自动分群（Grouping）与批量研究（Research）任务（`task_id`）
 
 ## Resource Relationships
 
@@ -42,6 +44,13 @@ Interview (slug)
 │   ├── Transcript (纯文本逐字稿)
 │   └── Answers (结构化回答)
 └── Insight (洞察报告)
+
+Persona (persona_id)
+├── Versions (version_id) → Portrait / Group Tags / Members
+├── Background (对话背景指令)
+├── Grouping Task (task_id) → Proposal → Confirm → Batch Build
+├── Chat Session (session_id, 1v1 / group) → Turns (turn_id) → Links / Shares
+└── Research Task (task_id: interview / batch_qa / product_review) → Rounds / Materials
 ```
 
 ## 行为决策指引
@@ -58,6 +67,11 @@ Interview (slug)
 | "分析结果 / 出报告" | `insight get` → 没有则 `insight generate` | 不要自己逐个读 conversation 手动总结 |
 | "修改题目" | 先 `outline show` 获取当前状态和 ID，再 `question update` | 不要凭记忆操作，先看当前大纲 |
 | "访谈链接在哪" | `interview get <slug>` 返回管理链接和分享链接 | 不要用 `interview list` |
+| "查看/搜索已有 Persona 画像" | `persona list` / `persona catalog` → `persona get` / `persona portrait` | 不要编造 `persona_id` 或 `version_id` |
+| "基于样本新建或更新 Persona / 自动分群" | 遵循 [persona-workflow.md](rules/persona-workflow.md)：查样本 → `persona estimate` 确认积分 → `persona build` / `update run` / `grouping` | 未经估分和用户确认前不要直接扣费构建或分群 |
+| "和 Persona 1v1 / 群聊对话" | `persona chat start` / `persona chat group` → `persona chat ask`（默认 SSE 流式保活） | 不要在 Web 端寻找 API Key 创建的会话；如需共享用 `persona chat share create` |
+| "用 Persona 做模拟访谈 / 批量问答 / 产品评测" | 查 `persona list`（及 `research projects`）→ `persona research plan` / `persona estimate` 确认积分 → `persona research interview/ask/review/run` | 未经预估确认前不要直接提交扣费批量研究 |
+| "停用或删除 Persona" | 先向用户明确确认风险，获准后再带 `--yes` 执行 `persona disable/delete` | 禁止未经确认自行加 `--yes` |
 
 ### ID 获取规则
 
@@ -69,6 +83,12 @@ Interview (slug)
 | `section_id` | `outline section add` 返回值 或 `outline show` |
 | `question_id` | `outline question add` 返回值 或 `outline show` |
 | `readable_id`（对话编号） | `conversation list` 返回的 # 列 |
+| `persona_id` / `current_version_id` | `persona list` / `persona catalog` / `persona get` 返回值 |
+| `version_id` | `persona versions <persona-id>` 或 `persona get` 返回的 `current_version_id` |
+| `project_id` / `tag_id` / `sample_id`（样本筛选） | `persona sample projects` / `persona sample tags` / `persona sample search` |
+| `project_id`（模拟访谈项目） | `persona research projects` |
+| `session_id` / `turn_id` / `link_id` / `share_id` | `persona chat start/group/list`、`persona chat turns/ask`、`persona chat share create` |
+| `task_id` / `proposal_id` | `persona build/update/grouping/research` 返回值、`persona task list`、`persona grouping get` |
 
 ## 核心原则
 
@@ -95,6 +115,7 @@ Interview (slug)
 | [screening.md](rules/screening.md) | 甄别题设计、意图伪装、陷阱选项 | 添加甄别板块时 |
 | [follow-up.md](rules/follow-up.md) | 追问深度策略（none/light/heavy/timed） | 设置追问级别时 |
 | [instructions.md](rules/instructions.md) | 条件逻辑、追问引导 | 编写访谈指引时 |
+| [persona-workflow.md](rules/persona-workflow.md) | Persona 全生命周期工作流、积分护栏、隔离与异步任务规则 | 构建/更新/分群/对话/研究 Persona 前 |
 
 ## CLI 命令参考
 
@@ -108,6 +129,7 @@ Interview (slug)
 | `outline show/section/question`、`media upload` | [outline.md](references/outline.md) | 大纲查看、板块管理、题目管理、条件逻辑、素材上传 |
 | `conversation list/get/transcript/answers/export/hide/unhide` | [conversation.md](references/conversation.md) | 对话数据读取、导出及可见性管理 |
 | `insight get/generate` | [insight.md](references/insight.md) | 洞察报告获取与生成 |
+| `persona list/catalog/get/versions/portrait/disable/delete/background/sample/estimate/build/update/grouping/attachment/chat/research/task` | [persona.md](references/persona.md) | Persona 资产、样本、估分、构建、更新、自动分群、1v1/群聊对话、批量研究与任务管理 |
 | `auth/config` | [auth-config.md](references/auth-config.md) | API Key 管理、CLI 配置 |
 
 ## 原文语言与发布
