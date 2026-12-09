@@ -7,7 +7,7 @@ export const ApiConfigSchema = z.object({
 })
 
 export const ConfigSchema = z.object({
-  api: ApiConfigSchema.default({}),
+  api: ApiConfigSchema.prefault({}),
 })
 
 export type Config = z.infer<typeof ConfigSchema>

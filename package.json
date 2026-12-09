@@ -1,6 +1,6 @@
 {
   "name": "@mizzenai/cli",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Mizzen CLI — manage interviews, study guides, conversation data and personas from the command line",
   "type": "module",
   "bin": {
@@ -41,7 +41,7 @@
     "chalk": "^5.4.0",
     "cli-table3": "^0.6.5",
     "commander": "^13.0.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/bun": "latest",
