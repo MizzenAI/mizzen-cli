@@ -212,16 +212,17 @@ export function registerPersonaSampleCommands(persona: Command): void {
           const sampleIds = normalizeIdList(opts.sampleIds)
           if (sampleIds.length > 0) body["sample_ids"] = sampleIds
           if (opts.groupCount !== undefined) body["group_count"] = parsePositiveInt(opts.groupCount, "--group-count")
-          if (opts.includeBalance) {
+          if (opts.includeBalance) body["include_balance"] = true
+
+          if (Object.hasOwn(body, "include_balance") && body["include_balance"] !== undefined) {
             const resolvedKind = typeof body["kind"] === "string" ? body["kind"] : undefined
             if (!resolvedKind || !ESTIMATE_SHORTCUT_KINDS.has(resolvedKind)) {
               throw new Error(
-                `--include-balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
+                `--include-balance / include_balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
                 + (resolvedKind ? ` (got kind "${resolvedKind}")` : "")
                 + ". Use `mizzen-cli credits` to check workspace credit balance.",
               )
             }
-            body["include_balance"] = true
           }
         } else {
           if (!opts.kind) {

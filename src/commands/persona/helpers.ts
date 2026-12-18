@@ -509,7 +509,10 @@ export async function waitForPersonaTask(
     }
     if (TASK_FAILURE_STATUSES.has(status)) {
       const detail = formatTaskError(task.error)
-      throw new Error(`Persona task ${taskId} ${task.status}${detail ? `: ${detail}` : ""}`)
+      throw new Error(
+        `Persona task ${taskId} ${task.status}${detail ? `: ${detail}` : ""}. `
+        + `Inspect details: mizzen-cli persona task get ${taskId}`,
+      )
     }
 
     const leftBeforeSleep = deadline - Date.now()

@@ -337,18 +337,18 @@ describe("waitForPersonaTask", () => {
     expect(calls).toHaveLength(1)
   })
 
-  test("rejects with task_id and error detail on failed or cancelled task", async () => {
+  test("rejects with task_id, error detail, and follow-up command on failed or cancelled task", async () => {
     replies.push({
       body: { id: "task-fail", status: "failed", error: { code: "BUILD_FAILED", message: "insufficient samples" } },
     })
     await expect(
       waitForPersonaTask(new MizzenClient(), "task-fail", { pollIntervalMs: 1, timeoutMs: 5_000 }),
-    ).rejects.toThrow("task-fail failed: BUILD_FAILED: insufficient samples")
+    ).rejects.toThrow("task-fail failed: BUILD_FAILED: insufficient samples. Inspect details: mizzen-cli persona task get task-fail")
 
     replies.push({ body: { id: "task-cancel", status: "cancelled" } })
     await expect(
       waitForPersonaTask(new MizzenClient(), "task-cancel", { pollIntervalMs: 1, timeoutMs: 5_000 }),
-    ).rejects.toThrow("task-cancel cancelled")
+    ).rejects.toThrow("task-cancel cancelled. Inspect details: mizzen-cli persona task get task-cancel")
   })
 
   test("times out with task_id and follow-up command hint", async () => {
@@ -654,11 +654,11 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
   })
 
   test("estimate supports both shortcut flags and raw --input JSON and blocks --include-balance on unsupported kinds", async () => {
-    // Reject --include-balance for research and grouping_start before HTTP
+    // Reject --include-balance flag AND raw JSON include_balance for research and grouping_start before HTTP
     await expect(
       run("estimate", "--input", '{"kind":"research","persona_ids":["p1"],"spec":{"kind":"batch_qa","questions":["q"]}}', "--include-balance"),
     ).rejects.toThrow("exit:1")
-    expect(stderr).toContain("--include-balance is only supported for build, update, grouping_confirm")
+    expect(stderr).toContain("--include-balance / include_balance is only supported for build, update, grouping_confirm")
     expect(stderr).toContain("mizzen-cli credits")
     expect(calls).toHaveLength(0)
 
@@ -667,6 +667,22 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
       run("estimate", "--input", '{"kind":"grouping_start","sample_count":10}', "--include-balance"),
     ).rejects.toThrow("exit:1")
     expect(stderr).toContain('got kind "grouping_start"')
+    expect(calls).toHaveLength(0)
+
+    stderr = ""
+    await expect(
+      run("estimate", "--input", '{"kind":"research","persona_ids":["p1"],"spec":{"kind":"batch_qa","questions":["q"]},"include_balance":true}'),
+    ).rejects.toThrow("exit:1")
+    expect(stderr).toContain('got kind "research"')
+    expect(stderr).toContain("mizzen-cli credits")
+    expect(calls).toHaveLength(0)
+
+    stderr = ""
+    await expect(
+      run("estimate", "--input", '{"kind":"grouping_start","sample_count":10,"include_balance":true}'),
+    ).rejects.toThrow("exit:1")
+    expect(stderr).toContain('got kind "grouping_start"')
+    expect(stderr).toContain("mizzen-cli credits")
     expect(calls).toHaveLength(0)
 
     replies.push(
