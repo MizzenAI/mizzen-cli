@@ -22,6 +22,11 @@ export interface PersonaCatalogItem {
   name: string
   status: string
   current_version_id?: string | null
+  version_no?: number | null
+  last_used_at?: string | null
+  intro?: string | null
+  avatar_url?: string | null
+  demo_persona_id?: string | null
   stale?: boolean | null
   stale_since?: string | null
   member_count?: number | null
@@ -106,11 +111,13 @@ export interface SampleQuery {
 }
 
 export interface SampleSearchItem {
-  id: string
+  id?: string
+  sample_id?: string
   name?: string | null
   label?: string | null
   participant_name?: string | null
   project_id?: string | null
+  project_ids?: string[]
   project_title?: string | null
   tags?: unknown
   [key: string]: unknown

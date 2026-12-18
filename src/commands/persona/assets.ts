@@ -2,7 +2,7 @@ import { Command } from "commander"
 import { getClient, type QueryParams } from "../../client"
 import { handleError } from "../../errors"
 import { colorStatus } from "../../format"
-import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
+import { info, printData, printJson, printJsonDocument, printKeyValue, success } from "../../output"
 import {
   asList,
   asRecord,
@@ -195,17 +195,18 @@ export function registerPersonaAssetCommands(persona: Command): void {
         }
 
         printData(
-          ["ID", "Readable ID", "Name", "Status", "Stale", "Members", "Updated"],
+          ["ID", "Readable ID", "Name", "Status", "Version", "Last Used"],
           items.map((item) => [
             item.id,
             formatReadableId(item.readable_id),
             truncate(item.name, 40),
             colorStatus(item.status),
-            item.stale !== undefined && item.stale !== null
-              ? item.stale ? "yes" : "no"
-              : item.stale_since ? "yes" : "-",
-            String(item.member_count ?? item.sample_count ?? "-"),
-            formatTimestamp(item.updated_at ?? item.created_at),
+            item.version_no !== undefined && item.version_no !== null
+              ? `v${item.version_no}`
+              : item.current_version_id
+                ? truncate(item.current_version_id, 12)
+                : "-",
+            formatTimestamp(item.last_used_at ?? item.updated_at ?? item.created_at),
           ]),
           data,
         )
@@ -497,7 +498,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
         }
 
         if (opts.json) {
-          printJsonDocument(revisions)
+          printJson(revisions)
           return
         }
         success(

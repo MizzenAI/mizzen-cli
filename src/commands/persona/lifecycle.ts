@@ -45,32 +45,71 @@ function printTaskSummary(task: PersonaTask): void {
 }
 
 function printGroupingDetail(data: Record<string, unknown>): void {
+  const proposal = asRecord(data["proposal"])
   const pairs: Array<[string, string]> = []
   if (data["task_id"] ?? data["id"]) pairs.push(["Task ID", String(data["task_id"] ?? data["id"])])
-  if (typeof data["status"] === "string") pairs.push(["Status", colorStatus(data["status"])])
+  const taskStatus = typeof data["status"] === "string" ? data["status"] : undefined
+  const proposalStatus = typeof proposal["status"] === "string" ? proposal["status"] : undefined
+  if (taskStatus) pairs.push(["Status", colorStatus(taskStatus)])
+  if (proposalStatus && proposalStatus !== taskStatus) {
+    pairs.push(["Proposal Status", colorStatus(proposalStatus)])
+  } else if (!taskStatus && proposalStatus) {
+    pairs.push(["Status", colorStatus(proposalStatus)])
+  }
   if (typeof data["proposal_id"] === "string") pairs.push(["Proposal ID", data["proposal_id"]])
-  if (Array.isArray(data["unassigned_ids"])) {
-    pairs.push(["Unassigned", String(data["unassigned_ids"].length)])
+  const unassignedIds = Array.isArray(proposal["unassigned_ids"])
+    ? proposal["unassigned_ids"]
+    : Array.isArray(data["unassigned_ids"])
+      ? data["unassigned_ids"]
+      : undefined
+  if (unassignedIds !== undefined) {
+    pairs.push(["Unassigned", String(unassignedIds.length)])
+  } else if (Array.isArray(proposal["members"])) {
+    const excludedCount = proposal["members"].filter((m) => {
+      const rec = asRecord(m)
+      return rec["excluded_reason"] !== null && rec["excluded_reason"] !== undefined
+    }).length
+    if (excludedCount > 0) {
+      pairs.push(["Excluded", String(excludedCount)])
+    }
+  }
+  if (typeof proposal["explanation"] === "string" && proposal["explanation"]) {
+    pairs.push(["Explanation", truncate(proposal["explanation"], 120)])
   }
   if (pairs.length > 0) printKeyValue(pairs)
 
-  const groups = Array.isArray(data["groups"])
-    ? data["groups"]
-    : Array.isArray(data["archetypes"])
-      ? data["archetypes"]
-      : []
+  const groups =
+    Array.isArray(proposal["groups"]) && proposal["groups"].length > 0
+      ? proposal["groups"]
+      : Array.isArray(data["groups"]) && data["groups"].length > 0
+        ? data["groups"]
+        : Array.isArray(proposal["archetypes"]) && proposal["archetypes"].length > 0
+          ? proposal["archetypes"]
+          : Array.isArray(data["archetypes"]) && data["archetypes"].length > 0
+            ? data["archetypes"]
+            : []
 
   if (groups.length > 0) {
     process.stdout.write("\n")
     printData(
-      ["#", "Name", "Samples", "Description"],
+      ["Group", "Name", "Samples", "Description"],
       groups.map((group, idx) => {
         const g = asRecord(group)
-        const sampleIds = Array.isArray(g["sample_ids"]) ? g["sample_ids"].length : g["sample_count"]
+        const groupId =
+          typeof g["group_id"] === "string" && g["group_id"]
+            ? g["group_id"]
+            : typeof g["archetype_id"] === "string" && g["archetype_id"]
+              ? g["archetype_id"]
+              : String(idx + 1)
+        const sampleCount = Array.isArray(g["member_ids"])
+          ? g["member_ids"].length
+          : Array.isArray(g["sample_ids"])
+            ? g["sample_ids"].length
+            : g["sample_count"]
         return [
-          String(idx + 1),
+          groupId,
           truncate(g["name"] ?? g["label"] ?? g["title"] ?? "-", 36),
-          sampleIds !== undefined ? String(sampleIds) : "-",
+          sampleCount !== undefined ? String(sampleCount) : "-",
           truncate(g["description"] ?? g["summary"] ?? g["rationale"] ?? "-", 60),
         ]
       }),

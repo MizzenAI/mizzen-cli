@@ -94,17 +94,63 @@ mizzen-cli conversation transcript <slug> 1
 # 生成洞察报告
 mizzen-cli insight generate <slug>
 
-# 查看与构建 Persona 画像、对话与批量研究
+# 查看与构建 Persona 画像、自动分群、对话与批量研究
 mizzen-cli credits --json
 mizzen-cli persona list
 mizzen-cli persona sample projects
+mizzen-cli persona sample search --project-id <project-id> --limit 20
 mizzen-cli persona estimate --kind build --sample-ids <sample-id-1> <sample-id-2> --include-balance
 mizzen-cli persona build --name "高频外卖白领" --sample-ids <sample-id-1> <sample-id-2> --wait
+mizzen-cli persona portrait <persona-id>
+
+# 自动分群（探索 → 启动分群 → 确认并批量构建）
+mizzen-cli persona grouping explore --sample-ids <s1> <s2> <s3> <s4> --target-cluster-count 2
+mizzen-cli persona grouping start --sample-ids <s1> <s2> <s3> <s4> --auto-explore --wait
+mizzen-cli persona grouping confirm <grouping-task-id> --file confirm.json --wait
+
+# 1v1 / 群聊对话与只读分享（Share URL 格式：<site_url>/persona/share#token=<token>，默认 https://mizzen.top/persona/share#token=<token>）
 mizzen-cli persona chat start <persona-id>
 mizzen-cli persona chat group <persona-id-1> <persona-id-2> --kind group_discussion
-mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反应是什么？"
+mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反应是什么？" --attach package.png
+mizzen-cli persona chat share create <session-id> --turns <turn-id>
+
+# 批量研究（规划 / 批量问答 / 方案评测 / 模拟访谈）
 mizzen-cli persona research plan --input '{"persona_ids":["<persona-id-1>","<persona-id-2>"],"spec":{"kind":"batch_qa","prompt":"评估会员年卡权益吸引力"}}' --json
+mizzen-cli persona research ask --personas <persona-id-1> <persona-id-2> --prompt "评估会员年卡权益吸引力" --wait
+mizzen-cli persona research review --personas <persona-id-1> <persona-id-2> --objective "对比两版包装" --question "你更倾向哪一版？" --mode compare --attach v1.png v2.png --wait
+mizzen-cli persona research interview --project-id <research-project-id> --personas <persona-id-1> --wait
 ```
+
+### Persona 使用前提、边界与常见问题
+
+#### 使用前提与边界
+
+- **功能开通**：Persona 为工作区级功能，需单独开通（与订阅套餐无关）；未开通时任意 Persona 命令会返回 `404 persona_not_enabled`，请联系工作区管理员或客户成功开通。
+- **API Key 与环境**：API Key 需由工作空间 Owner / Admin 在 [Mizzen 工作区设置](https://mizzen.top) 中创建（`mk_` 前缀，仅展示一次），通过 `mizzen-cli auth set-key <your-api-key>` 保存到 `~/.mizzen/credentials.json`（也支持环境变量 `MIZZEN_API_KEY`）；默认连接 `https://api.mizzen.top`。只读工作空间不允许执行写入、构建、对话或研究命令。
+- **API Key 隔离与只读分享**：通过 CLI / API Key 创建的会话、批量研究与自动分群任务按 API Key 隔离，与 Web 控制台不互通（已发布的 Persona 资产在工作空间内共享可见）。如需向团队成员分享对话结果，请使用 `mizzen-cli persona chat share create <session-id> --turns <turn-id>` 生成只读分享链接（格式 `<site_url>/persona/share#token=<token>`，默认 `https://mizzen.top/persona/share#token=<token>`）。
+- **计费、估分与安全确认**：构建、更新、自动分群、批量研究和对话均消耗工作空间积分。大任务前建议先运行 `mizzen-cli persona estimate` 预估积分（注意：`--include-balance` 仅适用于 `build` / `update` / `grouping_confirm`，`grouping_start` 与 `research` 请改用 `mizzen-cli credits` 查询余额）；`persona disable` / `persona delete` 需显式传 `--yes` 确认。
+- **附件能力边界**：`persona attachment upload` 与 `--attach` 当前仅支持 15 类图片、音频和文档（`.jpg`/`.jpeg`/`.png`/`.webp`/`.mp3`/`.m4a`/`.wav`/`.webm`/`.pdf`/`.doc`/`.docx`/`.xlsx`/`.pptx`/`.txt`/`.csv`/`.md`，单文件 ≤ 20 MB，`.webm` 按音频处理），暂不支持 `.mp4` / `.mov` 视频直传。
+- **让 AI Agent 执行 Persona 研究**：安装 [Persona Skill（`skills/mizzen-cli/`）](https://github.com/MizzenAI/mizzen-cli/tree/main/skills/mizzen-cli) 后，可直接用自然语言驱动 Agent：
+  ```
+  "查看工作区里的样本，帮我先预估积分，确认后基于这些样本构建一个高频外卖白领 Persona"
+  "用已有的两类用户 Persona 对比评测这两个包装方案，先做积分预估再执行"
+  ```
+
+#### Persona 常见报错速查
+
+| 状态 / 错误码 | 常见原因 | 处理建议 |
+|--------------|----------|----------|
+| `401` | 未配置 API Key、Key 无效或已吊销 | 运行 `mizzen-cli auth set-key <your-api-key>` 或检查 `MIZZEN_API_KEY` |
+| `402` / `insufficient_credits` | 工作空间积分余额不足 | 运行 `mizzen-cli credits` 查看余额并充值后重试 |
+| `403 company_readonly` / `READONLY_MODE` | 工作空间处于只读模式 | 仅可执行只读查询，解除只读后再执行写/构建/对话/研究操作 |
+| `403 api_scope_missing` | API Key 缺少对应权限范围 | 在工作区设置中补齐 `persona:read` / `persona:write` / `persona:delete` 权限 |
+| `404 persona_not_enabled` | 当前工作区未开通 Persona 功能 | 联系工作区管理员或客户成功开通 Persona 权限 |
+| `404 persona_not_found` | Persona ID 不存在或已删除 | 运行 `mizzen-cli persona list` 或 `persona catalog` 核对真实 ID |
+| `409 persona_disabled` | Persona 已停用，不可发起新对话/研究 | 运行 `mizzen-cli persona list` 选择 `ready` 状态的 Persona |
+| `409 persona_has_active_task` | 该 Persona 有进行中的构建或更新任务 | 运行 `mizzen-cli persona task list` 等待任务结束后重试 |
+| `409 persona_turn_in_progress` | 同一会话已有提问正在生成中 | 等待当前轮次完成后再发送下一轮问题 |
+| `422` | 请求体或参数不符合约束（如对 `research` 传 `--include-balance`） | 核对命令 `--help` 或 [Persona CLI 参考](https://github.com/MizzenAI/mizzen-cli/blob/main/skills/mizzen-cli/references/persona.md) |
+| `--wait` 超时或网络中断 | 异步任务仍在后台运行 | 使用报错输出的 Task ID 运行 `mizzen-cli persona task get <task-id>` 续查进度 |
 
 ---
 
@@ -135,7 +181,7 @@ mizzen-cli persona research plan --input '{"persona_ids":["<persona-id-1>","<per
 | 💰 积分 | `credits [--json]` |
 | 💬 对话数据 | `list`, `get`, `transcript`, `answers`, `export`, `hide`, `unhide` |
 | 📊 洞察报告 | `get`, `generate` |
-| 🧑 Persona | `persona list/catalog/get/versions/portrait/disable/delete`, `background get/set`, `sample projects/tags/search`, `estimate`, `build`, `update preview/run`, `grouping explore/start/get/confirm`, `attachment upload`, `chat start/group [--kind]/list/get/turns/turn/ask/link/share`, `research projects/plan/run/interview/ask/review/get/rounds/material`, `task list/get/usage/retry/cancel` |
+| 🧑 Persona | `persona list/catalog/get/versions/portrait/disable/delete`, `background get/set`, `sample projects/tags/search`, `estimate`, `build`, `update preview/run`, `grouping explore/start/get/confirm`, `attachment upload`, `chat start/group [--kind]/list/get/turns/turn/ask/link/share create/revoke`, `research projects/plan/run/interview/ask/review/get/rounds/material`, `task list/get/usage/retry/cancel` |
 | 🔑 认证 | `set-key`, `status`, `clear` |
 | ⚙️ 配置 | `show`, `set`, `reset` |
 

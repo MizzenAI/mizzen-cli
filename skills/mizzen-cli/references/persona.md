@@ -6,11 +6,11 @@
 
 ## 通用约定
 
-- **权限与开通前提**：工作区需开启 Persona 功能（未开通返回 `404 persona_not_enabled`）；API Key 需具备对应 scope（`persona:read` / `persona:write` / `persona:delete` 或全权限 Key），只读工作空间禁止写操作（返回 `403 READONLY_MODE`）。
-- **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，不污染 `stdout`。
+- **权限与开通前提**：工作区需开启 Persona 功能（未开通返回 `404 persona_not_enabled`）；API Key 需具备对应 scope（`persona:read` / `persona:write` / `persona:delete` 或全权限 Key，缺失时返回 `403 api_scope_missing`），只读工作空间禁止写操作（返回 `403 company_readonly` 或 `403 READONLY_MODE`）。
+- **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（除 `persona background set --json` 为避免污染动态映射键名而直接输出纯 JSON 外，其余通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，`--json` 模式下 `stdout` 保持纯 JSON 且不向 `stderr` 打印多余成功提示。
 - **JSON 输入**：支持 `--input '<json>'` 或 `--file <path>`（`<path>` 为 `-` 时从 `stdin` 读取 JSON），两者互斥。
 - **幂等键**：`build`、`update run`、`grouping start`、`research plan/run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
-- **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。其中 `grouping start --wait --json` 与 `research run|interview|ask|review --wait --json` 会在拉取结果对象不含 `task_id` 时自动补带 `task_id`，便于直接串联 `task usage`、`research rounds`、`research material`、`grouping confirm` 等后续命令。
+- **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。轮询开始前会先在 `stderr` 打印 `Task ID`，遇瞬态错误（`429/502/503/504`/网络抖动）自动有界退避重试，最终失败或超时也会附带 `task_id` 与 `mizzen-cli persona task get <task-id>` 恢复指引。其中 `grouping start --wait --json` 与 `research run|interview|ask|review --wait --json` 会在拉取结果对象不含 `task_id` 时自动补带 `task_id`，便于直接串联 `task usage`、`research rounds`、`research material`、`grouping confirm` 等后续命令。
 
 ---
 
@@ -67,10 +67,91 @@ mizzen-cli persona sample search \
   [--after <cursor>] [--limit <n>] [--input '<json>' | --file <path>] [--json]
 
 # 积分预估（快捷模式或任意估分 JSON；返回 CreditEstimate：kind/min_credits/max_credits/available_credits/sufficient 等）
+# 注意：--include-balance 仅适用于 build / update / grouping_confirm；grouping_start 与 research 勿传 --include-balance（本地拦截），请改用 `mizzen-cli credits` 查余额
 mizzen-cli persona estimate \
   --kind <build|update|grouping_confirm> --sample-ids <ids...> [--group-count <n>] [--include-balance] [--json]
 mizzen-cli persona estimate --input '<json>' [--json]
 mizzen-cli persona estimate --file estimate.json [--json]
+```
+
+### `persona estimate --input` 全类型 JSON 模板
+
+> **重要约束**：只有 `build`、`update`、`grouping_confirm` 支持 `include_balance` 字段（及 `--include-balance` 选项）；`grouping_start` 与 `research` 严格禁止该字段，请配合 `mizzen-cli credits` 查询余额。
+
+#### 1) 构建 / 更新 / 分群确认（`build` / `update` / `grouping_confirm`）
+```json
+{
+  "kind": "build",
+  "sample_ids": [
+    "00000000-0000-4000-8000-000000000101",
+    "00000000-0000-4000-8000-000000000102"
+  ],
+  "include_balance": true
+}
+```
+```json
+{
+  "kind": "update",
+  "sample_ids": [
+    "00000000-0000-4000-8000-000000000101",
+    "00000000-0000-4000-8000-000000000102"
+  ],
+  "include_balance": true
+}
+```
+```json
+{
+  "kind": "grouping_confirm",
+  "sample_ids": [
+    "00000000-0000-4000-8000-000000000101",
+    "00000000-0000-4000-8000-000000000102",
+    "00000000-0000-4000-8000-000000000103"
+  ],
+  "group_count": 3,
+  "include_balance": true
+}
+```
+
+#### 2) 自动分群启动（`grouping_start`，勿传 `--include-balance`）
+```json
+{
+  "kind": "grouping_start",
+  "sample_count": 20
+}
+```
+
+#### 3) 批量研究（`research`：`batch_qa` / `product_review` / `interview`，勿传 `--include-balance`）
+```json
+{
+  "kind": "research",
+  "persona_ids": ["00000000-0000-4000-8000-000000000301"],
+  "spec": {
+    "kind": "batch_qa",
+    "questions": ["你为什么会在工作日点外卖？"]
+  }
+}
+```
+```json
+{
+  "kind": "research",
+  "persona_ids": ["00000000-0000-4000-8000-000000000301"],
+  "spec": {
+    "kind": "product_review",
+    "objective": "评估两版首页首屏转化吸引力",
+    "question": "对比方案 A 和方案 B，你更倾向点击哪一个？",
+    "target_mode": "compare"
+  }
+}
+```
+```json
+{
+  "kind": "research",
+  "persona_ids": ["00000000-0000-4000-8000-000000000301"],
+  "spec": {
+    "kind": "interview",
+    "project_id": "00000000-0000-4000-8000-000000000401"
+  }
+}
 ```
 
 ### `SampleQuery` JSON 模板
@@ -124,7 +205,7 @@ mizzen-cli persona grouping explore \
 # 启动异步自动分群（--wait 完成后自动拉取分群草案）
 mizzen-cli persona grouping start \
   --sample-ids <s1> <s2> <s3> <s4> [--request "<分群需求>"] [--auto-explore] \
-  [--tag-ids <t1>] [--focus-dimensions "..."] [--target-cluster-count 3] \
+  [--tag-ids <t1>] [--focus-dimensions "..."] [--target-cluster-count 3] [--allow-outliers [true|false]] \
   [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
 
 # 查看分群草案与状态
@@ -175,20 +256,24 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 
 ### `GroupingConfirmation` JSON 模板
 
+> 每组需包含 `group_id`（格式 `^G[0-9]{2,3}$`，如 `G01`）、`name`、`member_ids`；`proposal_id` 取自 `persona grouping get <task-id>` 返回的 64 位哈希字符串。
+
 ```json
 {
-  "proposal_id": "00000000-0000-4000-8000-000000000201",
+  "proposal_id": "<64-char proposal_id from persona grouping get>",
   "groups": [
     {
+      "group_id": "G01",
       "name": "高性价比实用派",
-      "sample_ids": [
+      "member_ids": [
         "00000000-0000-4000-8000-000000000101",
         "00000000-0000-4000-8000-000000000102"
       ]
     },
     {
+      "group_id": "G02",
       "name": "品质尝鲜派",
-      "sample_ids": [
+      "member_ids": [
         "00000000-0000-4000-8000-000000000103",
         "00000000-0000-4000-8000-000000000104"
       ]
@@ -208,7 +293,7 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 
 ### 附件限制
 
-支持 15 种文件类型，单文件非空且上限 **20MB**：
+当前 CLI 附件上传（`persona attachment upload` / `--attach`）仅支持 **15 类非视频文件**，单文件非空且上限 **20MB**（`.webm` 按 `audio/webm` 音频处理，**暂不支持 `.mp4` / `.mov` 视频直传**）：
 - 图片：`.jpg`/`.jpeg` (`image/jpeg`)、`.png` (`image/png`)、`.webp` (`image/webp`)
 - 音频：`.mp3` (`audio/mpeg`)、`.m4a` (`audio/mp4`)、`.wav` (`audio/wav`)、`.webm` (`audio/webm`)
 - 文档：`.pdf` (`application/pdf`)、`.doc` (`application/msword`)、`.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`)、`.xlsx` (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`)、`.pptx` (`application/vnd.openxmlformats-officedocument.presentationml.presentation`)、`.txt` (`text/plain`)、`.csv` (`text/csv`)、`.md` (`text/markdown`)
@@ -216,7 +301,7 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 ### 命令清单
 
 ```bash
-# 签名并直传附件，输出 { attachments: [{ filename, media_type, object_key }] }
+# 签名并直传附件：默认输出人类可读表格（成功提示写 stderr），传 --json 时 stdout 仅输出 { attachments: [{ filename, media_type, object_key }] } 且 stderr 无多余提示
 mizzen-cli persona attachment upload <files...> [--json]
 
 # 开启 1v1 / 群聊会话（群聊 --kind 默认 group_discussion，可选 multi）
@@ -229,7 +314,7 @@ mizzen-cli persona chat get <session-id> [--json]
 mizzen-cli persona chat turns <session-id> [--after-seq <n>] [--limit <n>] [--full] [--json]
 mizzen-cli persona chat turn <session-id> <turn-id> [--json]
 
-# 提问（默认 SSE 流式保活，进度输出到 stderr；question 放在 --attach 之前；传 '-' 从 stdin 读问题）
+# 提问（默认 SSE 流式保活，进度输出到 stderr；<question> 必须放在 --attach / --personas 之前或使用 '--' 分隔；传 '-' 从 stdin 读问题，空白且无 --attach 本地报错）
 mizzen-cli persona chat ask <session-id> "<question>" \
   [--attach <files...>] [--personas <ids...>] [--request-id <uuid>] \
   [--no-stream] [--timeout <seconds>] [--json]
@@ -237,12 +322,14 @@ mizzen-cli persona chat ask <session-id> "<question>" \
 # 查看回答中的原始访谈溯源引用
 mizzen-cli persona chat link <session-id> <turn-id> <link-id> [--json]
 
-# 创建与撤销分享凭据（create 返回 { id, token }；revoke 返回 204）
+# 创建与撤销只读分享凭据
+# 默认人类输出包含 Share ID、可直接打开的 Share URL（<site_url>/persona/share#token=<token>，默认 https://mizzen.top/persona/share#token=<token>）与 Token；--json 返回 { id, token }；revoke 返回 204
 mizzen-cli persona chat share create <session-id> --turns <turn-ids...> [--json]
 mizzen-cli persona chat share revoke <session-id> <share-id> [--json]
 ```
 
-> 使用 `--attach <files...>` 时请把 `<question>` 写在 `--attach` 前面，避免 `<files...>` 贪婪吞并问题参数。
+> 使用 `--attach <files...>` 或 `--personas <ids...>` 时，**必须把 `<question>` 写在它们之前**（或在其后使用 `--` 分隔），避免多值参数贪婪吞并问题文本。
+> `persona chat share create --json` 返回 `{ id, token }`；团队成员只读访问链接格式为 `<site_url>/persona/share#token=<token>`（默认 `https://mizzen.top/persona/share#token=<token>`，非 `--json` 模式下 CLI 会直接打印 `Share URL`）。
 
 ---
 
@@ -277,9 +364,10 @@ mizzen-cli persona research ask \
 mizzen-cli persona research review \
   --personas <ids...> --objective "<text>" --question "<text>" \
   [--mode <single|compare|version>] [--discuss] [--attach <files...>] \
+  [--batch-thread-id <uuid>] [--previous-round-id <uuid>] \
   [--input '<json>' | --file <path>] [--idempotency-key <key>] [--wait] [--json]
 
-# 查询研究结果（ResearchResults）、多轮线程（{ research_kind, persona_ids, participants, rounds: [{ id, prompt, objective, status, progress, error }], can_continue }；仅 prompt 模式 batch_qa 与 product_review 建线程）与下载二进制素材
+# 查询研究结果（ResearchResults）、多轮线程（{ research_kind, persona_ids, participants, rounds: [{ id, prompt, objective, status, progress, error }], can_continue }；仅 prompt 模式 batch_qa 与 product_review 建线程）与下载二进制素材（--output --json 仅在 stdout 输出元数据 JSON，stderr 保持纯净）
 mizzen-cli persona research get <task-id> [--json]
 mizzen-cli persona research rounds <task-id> [--json]
 mizzen-cli persona research material <task-id> <index> [-o, --output <path>] [--json]
@@ -369,7 +457,12 @@ mizzen-cli persona task cancel <task-id> [--json]
 
 | 错误码 / 状态 | 含义 | 处理建议 |
 |--------------|------|----------|
-| `persona_not_enabled` | 当前工作区未开通 Persona 功能 | 联系工作区管理员开通 Persona 权限 |
-| `READONLY_MODE` | 工作区处于只读模式 | 当前禁止写入、构建、对话和研究操作，待解除只读后重试 |
-| `persona_not_available` | Persona 已停用、已删除或尚未就绪 | 运行 `mizzen-cli persona list` 核对可用画像及状态 |
+| `persona_not_enabled` | 当前工作区未开通 Persona 功能 | 联系工作区管理员或客户成功开通 Persona 权限 |
+| `company_readonly` / `READONLY_MODE` | 工作区处于只读模式 | 当前禁止写入、构建、对话和研究操作，待解除只读后重试 |
+| `api_scope_missing` | API Key 缺少对应 scope 权限 | 在工作区设置中补齐 `persona:read` / `persona:write` / `persona:delete` |
+| `persona_not_found` | Persona 不存在或已被删除 | 运行 `mizzen-cli persona list` 或 `persona catalog` 核对 ID |
+| `persona_disabled` / `persona_deleted` / `persona_not_available` | Persona 已停用、已删除或尚未就绪 | 运行 `mizzen-cli persona list` 核对可用画像及状态 |
+| `persona_has_active_task` | 该 Persona 有进行中的构建或更新任务 | 运行 `mizzen-cli persona task list` 等待当前任务完成后重试 |
+| `persona_turn_in_progress` | 同一会话已有提问正在进行中 | 等待上一轮回答完成后再继续提问 |
+| `persona_attachment_video_unsupported` / `video_limit` / `video_too_large` | 视频附件不被当前接口支持或超出数量/大小限制 | 改用支持的 15 类非视频附件或缩减视频数量/大小后重试 |
 | `402` / `insufficient_credits` | 积分余额不足 | 运行 `mizzen-cli credits` 检查余额并充值 |

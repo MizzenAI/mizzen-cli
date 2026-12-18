@@ -81,16 +81,74 @@ export function publishValidationDetails(details: unknown): string {
   return lines.join("\n")
 }
 
+const PERSONA_READABLE_MESSAGES: Record<string, string> = {
+  persona_not_enabled: "Persona is not enabled for this workspace",
+  persona_disabled: "Persona is disabled",
+  persona_deleted: "Persona has been deleted",
+  persona_not_found: "Persona not found",
+  persona_not_available: "Persona is not available",
+  persona_has_active_task: "Persona has an active task in progress",
+  persona_turn_in_progress: "Another turn is already in progress in this chat session",
+  persona_invalid_request: "Invalid Persona request parameters",
+  persona_stale: "Persona version is stale",
+  persona_not_ready: "Persona is not ready yet",
+  persona_chat_not_found: "Persona chat session not found",
+  persona_task_not_found: "Persona task not found",
+  persona_batch_thread_not_found: "Persona research thread not found",
+  persona_attachment_video_unsupported: "Video attachments are not supported for this operation",
+  persona_attachment_video_limit: "Video attachment limit exceeded",
+  persona_attachment_video_too_large: "Video attachment exceeds size or duration limit",
+  readonly_mode: "Workspace is in read-only mode",
+  company_readonly: "Workspace is in read-only mode",
+  api_scope_missing: "API key is missing the required permission scope",
+  insufficient_credits: "Insufficient credits",
+  insufficient_balance: "Insufficient credits",
+  wallet_insufficient_balance: "Insufficient credits",
+  credits_insufficient: "Insufficient credits",
+}
+
+function isPythonDictRepr(value: string): boolean {
+  const trimmed = value.trim()
+  return trimmed.startsWith("{") && trimmed.endsWith("}") && /'[^']+'\s*:/.test(trimmed)
+}
+
 export function personaErrorHint(err: ApiError): string | undefined {
   const code = err.code?.toLowerCase()
   if (code === "persona_not_enabled") {
     return "Persona is not enabled for this workspace. Contact your workspace administrator to enable Persona."
   }
-  if (code === "readonly_mode") {
+  if (code === "readonly_mode" || code === "company_readonly") {
     return "Workspace is in read-only mode. Write, build, chat, and research operations are currently disabled."
+  }
+  if (code === "api_scope_missing") {
+    return "This API key lacks the required permission scope (e.g. persona:read, persona:write, or persona:delete). Update or recreate the API key in Mizzen workspace settings."
   }
   if (code === "persona_not_available") {
     return "This persona is not available (disabled, deleted, or not ready). Run `mizzen-cli persona list` to inspect available personas."
+  }
+  if (code === "persona_disabled") {
+    return "This persona is disabled and cannot be used for new chats or research. Run `mizzen-cli persona list` to inspect active personas."
+  }
+  if (code === "persona_deleted") {
+    return "This persona has been deleted and is no longer available. Run `mizzen-cli persona list` to inspect available personas."
+  }
+  if (code === "persona_not_found") {
+    return "Persona not found. Run `mizzen-cli persona list` or `mizzen-cli persona catalog` to verify the persona ID."
+  }
+  if (code === "persona_has_active_task") {
+    return "This persona has an active build or update task in progress. Run `mizzen-cli persona task list` to inspect running tasks before retrying."
+  }
+  if (code === "persona_turn_in_progress") {
+    return "Another turn is already in progress in this chat session. Wait for it to finish before sending a new question."
+  }
+  if (code === "persona_attachment_video_unsupported") {
+    return "Video attachments are not supported for this operation. Use supported image, audio, or document files instead."
+  }
+  if (code === "persona_attachment_video_limit") {
+    return "Too many video attachments in this request. Reduce the number of video attachments and retry."
+  }
+  if (code === "persona_attachment_video_too_large") {
+    return "Video attachment exceeds the maximum allowed size or duration. Compress or trim the file and retry."
   }
   if (
     err.status === 402
@@ -104,14 +162,45 @@ export function personaErrorHint(err: ApiError): string | undefined {
   return undefined
 }
 
+export function formatPersonaErrorDetail(err: ApiError): string {
+  const code = err.code
+  const normalizedCode = code?.toLowerCase()
+  const isPersonaRelated = Boolean(
+    personaErrorHint(err) || normalizedCode?.startsWith("persona_"),
+  )
+  if (!isPersonaRelated) return err.detail
+
+  const fallbackMessage =
+    (typeof err.details?.["message_en"] === "string" && err.details["message_en"].trim()
+      ? err.details["message_en"].trim()
+      : undefined)
+    ?? (normalizedCode ? PERSONA_READABLE_MESSAGES[normalizedCode] : undefined)
+
+  const rawMessage = typeof err.details?.["message"] === "string" ? err.details["message"] : undefined
+  if (rawMessage && isPythonDictRepr(rawMessage) && err.detail.includes(rawMessage)) {
+    if (fallbackMessage) {
+      return err.detail.replace(rawMessage, fallbackMessage)
+    }
+    return err.detail.replace(`: ${rawMessage}`, "").replace(rawMessage, code ?? "Persona error")
+  }
+
+  if (isPythonDictRepr(err.detail)) {
+    if (code && fallbackMessage) return `${code}: ${fallbackMessage}`
+    return fallbackMessage ?? code ?? err.detail
+  }
+
+  return err.detail
+}
+
 export function handleError(err: unknown): never {
   if (err instanceof ApiError) {
+    const detail = formatPersonaErrorDetail(err)
     if (err.status === 401) {
-      error(`${err.detail}\n  Run: mizzen-cli auth set-key <your-api-key>`)
+      error(`${detail}\n  Run: mizzen-cli auth set-key <your-api-key>`)
     } else if (err.status === 0) {
-      error(err.detail)
+      error(detail)
     } else {
-      error(`[${err.status}] ${err.detail}`)
+      error(`[${err.status}] ${detail}`)
     }
     const translations = translationDetails(err.details)
     if (translations) error(translations)
