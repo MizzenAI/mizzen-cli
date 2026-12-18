@@ -35,9 +35,9 @@
 ### 强制执行顺序
 
 1. 先查看可用余额（可选但推荐）：`mizzen-cli credits`。
-2. 调用预估 / 规划接口：
+2. 调用预估 / 规划接口（完整 JSON 模板见 [persona.md](../references/persona.md#persona-estimate---input-全类型-json-模板)）：
    - 构建 / 更新 / 分群确认：`mizzen-cli persona estimate --kind build|update|grouping_confirm --sample-ids <ids...> [--group-count <n>] --include-balance --json`（或 `--input/--file` 传完整预估体，返回 `min_credits` / `max_credits` / `available_credits` / `sufficient`）。
-   - 批量研究：先调用 `mizzen-cli persona estimate --input '<json>' --json` 预估积分；若为自然语言 `batch_qa`，另可调用 `mizzen-cli persona research plan --input '{"persona_ids":["<p1>","<p2>"],"spec":{"kind":"batch_qa","prompt":"..."}}' --json` 预览拆题规划（CLI 会自动补齐 `idempotency_key`，返回 `action` 与 `questions`）。
+   - 自动分群启动（`grouping_start`）与批量研究（`research`）：调用 `mizzen-cli persona estimate --input '<json>' --json` 预估积分（**切勿传 `--include-balance`**，这两个类型由后端禁止该字段且 CLI 会本地拦截，改用 `mizzen-cli credits` 查余额）；若为自然语言 `batch_qa`，另可调用 `mizzen-cli persona research plan --input '{"persona_ids":["<p1>","<p2>"],"spec":{"kind":"batch_qa","prompt":"..."}}' --json` 预览拆题规划（CLI 会自动补齐 `idempotency_key`，返回 `action` 与 `questions`）。
 3. **向用户清晰展示**：目标样本数 / 画像数、预计消耗积分区间（`min_credits` ~ `max_credits`）、当前可用积分余额（`available_credits`）与是否充足（`sufficient`）。
 4. **等待用户明确同意后**，再执行真正的提交命令。严禁跳过估分或替用户自动拍板扣费。
 
@@ -56,8 +56,8 @@ CLI 会主动拦截缺少 `--yes` 的调用。Agent 必须先向用户展示即�
 
 ## 4. API Key 隔离与结果分享语义
 
-- 通过 Open API / CLI 使用 API Key 创建的**对话会话（`persona chat`）与批量研究（`persona research`）与 Web 控制台相互隔离**，默认不会出现在 Web 端个人对话/研究列表中。
-- 若用户希望把 CLI 中某次 Persona 对话结果分享给团队成员只读查看，必须显式创建分享凭据（返回 `{ id, token }`）：
+- 通过 Open API / CLI 使用 API Key 创建的**对话会话（`persona chat`）、自动分群与批量研究（`persona research`）与 Web 控制台相互隔离**，默认不会出现在 Web 端个人对话/研究列表中。
+- 若用户希望把 CLI 中某次 Persona 对话结果分享给团队成员只读查看，必须显式创建分享凭据（人类输出直接给出 `Share URL: <site_url>/persona/share#token=<token>`，默认 `https://mizzen.top/persona/share#token=<token>`；`--json` 返回 `{ id, token }`）：
   ```bash
   mizzen-cli persona chat share create <session-id> --turns <turn-id-1> <turn-id-2>
   ```
@@ -72,7 +72,7 @@ CLI 会主动拦截缺少 `--yes` 的调用。Agent 必须先向用户展示即�
 
 - `build`、`update run`、`grouping start`、`grouping confirm`、`research run/interview/ask/review` 均为异步任务（HTTP `202`），默认立即返回 `task_id`。
 - **两种等待方式**：
-  1. **阻塞等待**：追加 `--wait`（默认每 2s 轮询 `GET /personas/tasks/{task_id}`，最长等待 600s，可用 `--poll-interval` / `--wait-timeout` 调整）。任务成功时会自动拉取最终结果（`grouping start --wait` 自动拉取分群草案，`research * --wait` 自动拉取研究结果）；失败或超时打印 `task_id` 并以退出码 1 退出。
+  1. **阻塞等待**：追加 `--wait`（默认每 2s 轮询 `GET /personas/tasks/{task_id}`，最长等待 600s，可用 `--poll-interval` / `--wait-timeout` 调整）。轮询开始前会先在 `stderr` 打印 `Task ID`，遇到瞬态 `429/502/503/504` 或网络抖动会自动退避重试；任务成功时会自动拉取最终结果（`grouping start --wait` 自动拉取分群草案，`research * --wait` 自动拉取研究结果）；失败或超时打印 `task_id` 与 `persona task get <task-id>` 恢复命令并以退出码 1 退出。
   2. **非阻塞查询**：不加 `--wait`，稍后通过 `persona task get <task-id>`、`persona task usage <task-id>`、`persona grouping get <task-id>` 或 `persona research get <task-id>` 查询，必要时用 `persona task retry/cancel <task-id>` 控制。
 - **任务状态枚举**：`queued` → `running` → `succeeded` / `failed` / `cancelled`。其中 `grouping` 任务达到 `succeeded` 后，调用 `persona grouping get <task-id>` 查看业务状态（如 `awaiting_confirmation`）及 `proposal_id`，再与用户确认后执行 `persona grouping confirm <task-id>`。
 - **幂等保护**：CLI 会为未指定 `--idempotency-key`（或 `chat ask` 的 `--request-id`）的请求自动生成 UUIDv4；遇到网络超时需要安全重试时，复用同一 `--idempotency-key` / `--request-id` 可避免重复扣费或重复生成。
@@ -97,7 +97,9 @@ mizzen-cli persona build --name "一线城市效率型用户" --sample-ids <s1> 
 ```bash
 # 可选：先同步探索原型（180s 超时）
 mizzen-cli persona grouping explore --sample-ids <s1> <s2> <s3> <s4> --target-cluster-count 3 --json
-# 估分并获用户确认后启动分群
+# 估分 grouping_start（勿传 --include-balance，另用 credits 查余额）并获用户确认后启动分群
+mizzen-cli credits --json
+mizzen-cli persona estimate --input '{"kind":"grouping_start","sample_count":4}' --json
 mizzen-cli persona grouping start --sample-ids <s1> <s2> <s3> <s4> --auto-explore --wait --json
 # 向用户展示 proposal_id 与各分组，估分 grouping_confirm 并获用户确认
 mizzen-cli persona estimate --kind grouping_confirm --sample-ids <s1> <s2> <s3> <s4> --group-count 3 --include-balance --json
@@ -108,8 +110,9 @@ mizzen-cli persona grouping confirm <task-id> --file confirm.json --wait --json
 ```bash
 mizzen-cli persona list --json
 mizzen-cli persona chat start <persona-id> --json
+# 注意：<question> 必须写在 --attach / --personas 之前（或使用 '--' 分隔）；当前附件仅支持 15 类非视频文件 <= 20MB
 mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反应是什么？" --attach concept.png --json
-# 如需外部分享给团队查看
+# 如需外部分享给团队查看（非 --json 会直接打印 Share URL：<site_url>/persona/share#token=<token>）
 mizzen-cli persona chat share create <session-id> --turns <turn-id> --json
 ```
 

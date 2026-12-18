@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { basename, extname } from "node:path"
-import { getClient, type MizzenClient } from "../../client"
+import { ApiError, getClient, UpgradeRequiredError, type MizzenClient } from "../../client"
 import { printKeyValue } from "../../output"
 import type {
   AsyncTaskAccepted,
@@ -37,6 +37,60 @@ export const PERSONA_ATTACHMENT_MEDIA_TYPES: Record<string, string> = {
 
 const TASK_SUCCESS_STATUSES = new Set(["succeeded", "completed", "awaiting_confirmation"])
 const TASK_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled"])
+const TRANSIENT_POLL_STATUSES = new Set([0, 429, 502, 503, 504])
+const DEFAULT_POLL_MAX_RETRIES = 4
+const DEFAULT_POLL_RETRY_BACKOFF_BASE_MS = 1_000
+
+function formatNetworkErrorMessage(err: unknown): string {
+  if (!(err instanceof Error)) return String(err)
+  const cause = (err as Error & { cause?: unknown }).cause
+  if (cause instanceof Error) {
+    const code = (cause as Error & { code?: unknown }).code
+    const parts = [
+      typeof code === "string" && code ? code : undefined,
+      cause.message && cause.message !== err.message ? cause.message : undefined,
+    ].filter(Boolean)
+    if (parts.length > 0) return `${err.message} (${parts.join(": ")})`
+  } else if (cause && typeof cause === "object") {
+    const rec = cause as Record<string, unknown>
+    const code = typeof rec["code"] === "string" ? rec["code"] : undefined
+    const msg = typeof rec["message"] === "string" ? rec["message"] : undefined
+    const parts = [code, msg].filter(Boolean)
+    if (parts.length > 0) return `${err.message} (${parts.join(": ")})`
+  } else if (typeof cause === "string" && cause) {
+    return `${err.message} (${cause})`
+  }
+  return err.message
+}
+
+function isTransientPollError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return TRANSIENT_POLL_STATUSES.has(err.status)
+  }
+  if (err instanceof TypeError) return true
+  if (err instanceof Error && err.name === "NetworkError") return true
+  return false
+}
+
+function formatPollErrorSummary(err: unknown): string {
+  if (err instanceof ApiError) {
+    const detail = err.detail.trim()
+    if (err.status === 0) return detail || "Network error"
+    return detail ? `[${err.status}] ${detail}` : `HTTP ${err.status}`
+  }
+  if (err instanceof Error) return err.message.trim() || err.name
+  return String(err)
+}
+
+function wrapPollFailure(err: unknown, taskId: string): Error {
+  const recovery = `while polling persona task ${taskId}. Check status later: mizzen-cli persona task get ${taskId}`
+  if (err instanceof ApiError) {
+    const base = err.detail.trim() || (err.status > 0 ? `HTTP ${err.status}` : "Network error")
+    return new ApiError(err.status, `${base} ${recovery}`, err.details)
+  }
+  const base = err instanceof Error ? (err.message.trim() || err.name) : String(err)
+  return new Error(`${base} ${recovery}`)
+}
 
 export function collectOption(value: string, previous: string[]): string[] {
   return [...previous, value]
@@ -250,14 +304,28 @@ export async function uploadPersonaAttachment(
     throw new Error(`Invalid attachment sign response for ${filename}`)
   }
 
-  const response = await fetch(signed.uploadUrl, {
-    method: "PUT",
-    headers: { "Content-Type": signed.contentType || mediaType },
-    body: bytes,
-    signal: AbortSignal.timeout(ATTACHMENT_UPLOAD_TIMEOUT_MS),
-  })
+  let response: Response
+  try {
+    response = await fetch(signed.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": signed.contentType || mediaType },
+      body: bytes,
+      signal: AbortSignal.timeout(ATTACHMENT_UPLOAD_TIMEOUT_MS),
+    })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      throw new Error(
+        `Attachment upload timed out for ${filename} after ${Math.round(ATTACHMENT_UPLOAD_TIMEOUT_MS / 1000)}s`,
+      )
+    }
+    throw new Error(
+      `Network error uploading attachment ${filename}: ${formatNetworkErrorMessage(err)}. `
+      + "Check your network connection or proxy settings and retry.",
+    )
+  }
   if (!response.ok) {
-    throw new Error(`Attachment upload failed for ${filename}: HTTP ${response.status}`)
+    const statusDetail = response.statusText ? ` ${response.statusText}` : ""
+    throw new Error(`Attachment upload failed for ${filename}: HTTP ${response.status}${statusDetail}`)
   }
 
   return {
@@ -314,11 +382,15 @@ export function formatTaskProgress(progress: unknown): string {
   return String(progress)
 }
 
-export function formatTaskError(err: unknown): string {
-  if (err === null || err === undefined) return ""
-  if (typeof err === "string") return err
+export function formatTaskError(err: unknown): string | undefined {
+  if (err === null || err === undefined) return undefined
+  if (typeof err === "string") {
+    const trimmed = err.trim()
+    return trimmed || undefined
+  }
   if (typeof err === "object" && !Array.isArray(err)) {
     const obj = err as Record<string, unknown>
+    if (Object.keys(obj).length === 0) return undefined
     const code = typeof obj["code"] === "string"
       ? obj["code"]
       : typeof obj["error_code"] === "string"
@@ -331,12 +403,15 @@ export function formatTaskError(err: unknown): string {
         : undefined
     if (code || msg) return [code, msg].filter(Boolean).join(": ")
   }
+  if (Array.isArray(err) && err.length === 0) return undefined
   return JSON.stringify(err)
 }
 
 export interface WaitTaskOptions {
   pollIntervalMs?: number
   timeoutMs?: number
+  maxRetries?: number
+  retryBackoffBaseMs?: number
   onProgress?: (task: PersonaTask) => void
   sleep?: (ms: number) => Promise<void>
 }
@@ -364,9 +439,16 @@ export async function waitForPersonaTask(
 ): Promise<PersonaTask> {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_SECONDS * 1000
   const timeoutMs = options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_SECONDS * 1000
+  const maxRetries = options.maxRetries ?? DEFAULT_POLL_MAX_RETRIES
+  const retryBackoffBaseMs = options.retryBackoffBaseMs ?? DEFAULT_POLL_RETRY_BACKOFF_BASE_MS
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const deadline = Date.now() + timeoutMs
   let lastLine = ""
+  let consecutiveTransientErrors = 0
+
+  if (!options.onProgress) {
+    process.stderr.write(`Waiting for persona task ${taskId}...\n`)
+  }
 
   while (true) {
     const remaining = deadline - Date.now()
@@ -377,11 +459,32 @@ export async function waitForPersonaTask(
       )
     }
 
-    const task = await client.get<PersonaTask>(
-      `/personas/tasks/${encodeURIComponent(taskId)}`,
-      undefined,
-      Math.min(remaining, 60_000),
-    )
+    let task: PersonaTask
+    try {
+      task = await client.get<PersonaTask>(
+        `/personas/tasks/${encodeURIComponent(taskId)}`,
+        undefined,
+        Math.min(remaining, 60_000),
+      )
+      consecutiveTransientErrors = 0
+    } catch (err) {
+      if (err instanceof UpgradeRequiredError) throw err
+      if (isTransientPollError(err)) {
+        consecutiveTransientErrors += 1
+        const leftForRetry = deadline - Date.now()
+        if (consecutiveTransientErrors <= maxRetries && leftForRetry > 0) {
+          const backoffMs = Math.min(retryBackoffBaseMs * (2 ** (consecutiveTransientErrors - 1)), leftForRetry)
+          const waitLabel = backoffMs >= 1000 ? `${Math.round(backoffMs / 1000)}s` : `${backoffMs}ms`
+          process.stderr.write(
+            `Task ${taskId}: transient poll error (${formatPollErrorSummary(err)}); `
+            + `retrying in ${waitLabel} (${consecutiveTransientErrors}/${maxRetries})...\n`,
+          )
+          await sleep(backoffMs)
+          continue
+        }
+      }
+      throw wrapPollFailure(err, taskId)
+    }
 
     const progress = formatTaskProgress(task.progress)
     const parts = [

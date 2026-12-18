@@ -5,7 +5,7 @@
 <h1 align="center">Mizzen CLI Skill</h1>
 
 <p align="center">
-  <a href="https://github.com/MizzenAI/mizzen-cli">Mizzen CLI</a> 的 AI Agent 技能包 — 让你的 Agent 掌握用户访谈设计方法论。
+  <a href="https://github.com/MizzenAI/mizzen-cli">Mizzen CLI</a> 的 AI Agent 技能包 — 让你的 Agent 掌握用户访谈设计方法论与 AI Persona 画像研究工作流。
 </p>
 
 <p align="center">
@@ -52,6 +52,8 @@ API Key 在 [Mizzen 工作区设置](https://mizzen.top) 中创建。
 "帮我设计一个关于夏季饮料偏好的用户访谈"
 "我想了解用户为什么流失，帮我设计访谈"
 "创建一个新功能可用性测试的访谈大纲"
+"查看工作区样本并先预估积分，确认后构建一个高频外卖白领 Persona"
+"用已有 Persona 对比评测这两个产品方案，先估分再执行批量研究"
 ```
 
 Agent 会分步引导你完成整个过程 — 理解目标、设计大纲、确认后创建、发布。你始终掌控全局。
@@ -60,7 +62,7 @@ Agent 会分步引导你完成整个过程 — 理解目标、设计大纲、确
 
 ## 技能内容
 
-这个技能包教会你的 AI Agent **访谈设计方法论** — 不只是怎么调命令，而是怎么设计出专业的用户研究访谈。
+这个技能包教会你的 AI Agent **访谈设计方法论**与 **Persona 研究工作流** — 不只是怎么调命令，而是怎么设计出专业的用户研究访谈并安全规范地开展 Persona 构建、对话与批量研究。
 
 | 技能 | 内容 |
 |------|------|

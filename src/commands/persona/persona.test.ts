@@ -1,21 +1,24 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { Command } from "commander"
-import { mkdtempSync, readFileSync, truncateSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as auth from "../../auth"
 import * as config from "../../config"
-import { MizzenClient } from "../../client"
+import { ApiError, MizzenClient } from "../../client"
 import { ConfigSchema } from "../../types/config"
 import { registerPersonaCommand } from "./index"
+import { formatSessionParticipantsCompact, resolveChatAskQuestion } from "./chat"
 import {
   buildBriefObject,
+  formatTaskError,
   MAX_PERSONA_ATTACHMENT_BYTES,
   PERSONA_ATTACHMENT_MEDIA_TYPES,
   readJsonInput,
   resolveIdempotencyKey,
   resolvePersonaAttachmentMediaType,
   resolveRequestId,
+  uploadPersonaAttachment,
   validatePersonaAttachmentFile,
   waitForPersonaTask,
 } from "./helpers"
@@ -29,6 +32,8 @@ type Call = {
 
 type MockReply =
   | { kind?: "json"; status?: number; body: unknown; headers?: Record<string, string> }
+  | { kind: "text"; status?: number; text: string; statusText?: string; headers?: Record<string, string> }
+  | { kind: "throw"; error: Error }
   | { kind: "sse"; status?: number; chunks: string[]; headers?: Record<string, string> }
   | { kind: "binary"; status?: number; data: Uint8Array; contentType: string; headers?: Record<string, string> }
 
@@ -78,6 +83,18 @@ beforeEach(() => {
 
     const next = replies.shift()
     if (!next) throw new Error(`Unexpected request: ${options?.method ?? "GET"} ${String(url)}`)
+
+    if (next.kind === "throw") {
+      throw next.error
+    }
+
+    if (next.kind === "text") {
+      return new Response(next.text, {
+        status: next.status ?? 200,
+        statusText: next.statusText ?? "",
+        headers: next.headers,
+      })
+    }
 
     if (next.kind === "sse") {
       const encoder = new TextEncoder()
@@ -187,10 +204,42 @@ describe("persona helpers", () => {
     truncateSync(hugeFile, MAX_PERSONA_ATTACHMENT_BYTES + 1)
     expect(() => validatePersonaAttachmentFile(hugeFile)).toThrow("20MB")
   })
+
+  test("formatTaskError treats empty object/string/array as no error", () => {
+    expect(formatTaskError(null)).toBeUndefined()
+    expect(formatTaskError(undefined)).toBeUndefined()
+    expect(formatTaskError("")).toBeUndefined()
+    expect(formatTaskError("   ")).toBeUndefined()
+    expect(formatTaskError({})).toBeUndefined()
+    expect(formatTaskError([])).toBeUndefined()
+    expect(formatTaskError({ code: "BUILD_FAILED", message: "insufficient samples" })).toBe(
+      "BUILD_FAILED: insufficient samples",
+    )
+    expect(formatTaskError({ retryable: false })).toBe('{"retryable":false}')
+  })
+
+  test("uploadPersonaAttachment wraps PUT network failures and surfaces error.cause", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-persona-put-err-"))
+    const txtFile = join(dir, "note.txt")
+    writeFileSync(txtFile, "hello")
+
+    const cause = Object.assign(new Error("getaddrinfo ENOTFOUND storage.example"), { code: "ENOTFOUND" })
+    const fetchErr = new TypeError("fetch failed")
+    ;(fetchErr as Error & { cause?: unknown }).cause = cause
+
+    replies.push(
+      { body: { uploadUrl: "https://storage.example/put", objectKey: "att/note.txt", contentType: "text/plain" } },
+      { kind: "throw", error: fetchErr },
+    )
+
+    await expect(uploadPersonaAttachment(txtFile, new MizzenClient())).rejects.toThrow(
+      /Network error uploading attachment note\.txt: fetch failed \(ENOTFOUND: getaddrinfo ENOTFOUND storage\.example\)/,
+    )
+  })
 })
 
 describe("waitForPersonaTask", () => {
-  test("polls queued -> running -> succeeded and writes progress to stderr", async () => {
+  test("polls queued -> running -> succeeded and prints Task ID before polling", async () => {
     replies.push(
       { body: { id: "task-1", kind: "build", status: "queued", stage: "init", progress: 0 } },
       { body: { id: "task-1", kind: "build", status: "running", stage: "synthesizing", progress: 0.5 } },
@@ -199,10 +248,93 @@ describe("waitForPersonaTask", () => {
     const task = await waitForPersonaTask(new MizzenClient(), "task-1", { pollIntervalMs: 1, timeoutMs: 5_000 })
     expect(task.status).toBe("succeeded")
     expect(task.result).toEqual({ persona_id: "p1" })
+    expect(stderr).toContain("Waiting for persona task task-1")
     expect(stderr).toContain("queued")
     expect(stderr).toContain("50%")
     expect(stderr).toContain("succeeded")
     expect(calls).toHaveLength(3)
+  })
+
+  test("retries transient 503/429/network errors with exponential backoff and recovers", async () => {
+    const sleeps: number[] = []
+    replies.push(
+      { kind: "text", status: 503, text: "", statusText: "" },
+      { kind: "text", status: 429, text: "", statusText: "" },
+      { kind: "throw", error: new TypeError("fetch failed") },
+      { body: { id: "task-retry", status: "succeeded", result: { persona_id: "p-ok" } } },
+    )
+    const task = await waitForPersonaTask(new MizzenClient(), "task-retry", {
+      pollIntervalMs: 1,
+      timeoutMs: 60_000,
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+    })
+    expect(task.status).toBe("succeeded")
+    expect(sleeps).toEqual([1000, 2000, 4000])
+    expect(stderr).toContain("Waiting for persona task task-retry")
+    expect(stderr).toContain("HTTP 503")
+    expect(stderr).toContain("retrying in 1s (1/4)")
+    expect(stderr).toContain("retrying in 2s (2/4)")
+    expect(stderr).toContain("retrying in 4s (3/4)")
+    expect(calls).toHaveLength(4)
+  })
+
+  test("preserves task_id, recovery command, and HTTP status after exhausting transient retries", async () => {
+    const sleeps: number[] = []
+    replies.push(
+      { kind: "text", status: 503, text: "", statusText: "" },
+      { kind: "text", status: 503, text: "", statusText: "" },
+      { kind: "text", status: 503, text: "", statusText: "" },
+      { kind: "text", status: 503, text: "", statusText: "" },
+      { kind: "text", status: 503, text: "", statusText: "" },
+    )
+    try {
+      await waitForPersonaTask(new MizzenClient(), "task-503", {
+        pollIntervalMs: 1,
+        timeoutMs: 60_000,
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+      })
+      throw new Error("Expected waitForPersonaTask to fail")
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError)
+      const apiErr = err as ApiError
+      expect(apiErr.status).toBe(503)
+      expect(apiErr.detail).toContain("HTTP 503")
+      expect(apiErr.detail).toContain("task-503")
+      expect(apiErr.detail).toContain("mizzen-cli persona task get task-503")
+    }
+    expect(sleeps).toEqual([1000, 2000, 4000, 8000])
+    expect(calls).toHaveLength(5)
+  })
+
+  test("fails immediately on non-transient error while preserving task_id and recovery command", async () => {
+    const sleeps: number[] = []
+    replies.push({
+      status: 404,
+      body: { error: { code: 404, error_code: "persona_task_not_found", message: "{'error_code': 'persona_task_not_found'}" } },
+    })
+    try {
+      await waitForPersonaTask(new MizzenClient(), "task-404", {
+        pollIntervalMs: 1,
+        timeoutMs: 60_000,
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+      })
+      throw new Error("Expected waitForPersonaTask to fail")
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError)
+      const apiErr = err as ApiError
+      expect(apiErr.status).toBe(404)
+      expect(apiErr.code).toBe("persona_task_not_found")
+      expect(apiErr.detail).toContain("task-404")
+      expect(apiErr.detail).toContain("mizzen-cli persona task get task-404")
+    }
+    expect(sleeps).toEqual([])
+    expect(calls).toHaveLength(1)
   })
 
   test("rejects with task_id and error detail on failed or cancelled task", async () => {
@@ -298,6 +430,34 @@ describe("persona asset, version, and background commands", () => {
     expect(u.searchParams.get("page")).toBe("2")
     expect(u.searchParams.get("page_size")).toBe("10")
     expect(JSON.parse(stdout)).toMatchObject({ total: 1, pending_updates: 2, current_count: 1, page_size: 10 })
+
+    // Human table renders real backend fields: Version (version_no) and Last Used (last_used_at), not Stale/Members/Updated
+    stdout = ""
+    replies.push({
+      body: {
+        items: [
+          {
+            id: "p-real-1",
+            readable_id: 12,
+            name: "咖啡达人",
+            status: "stale",
+            current_version_id: "v-real-2",
+            version_no: 2,
+            last_used_at: "2026-12-17T10:30:00Z",
+          },
+        ],
+        total: 1,
+      },
+    })
+    await run("catalog")
+    expect(stdout).toContain("Version")
+    expect(stdout).toContain("Last Used")
+    expect(stdout).not.toContain("Stale")
+    expect(stdout).not.toContain("Members")
+    expect(stdout).not.toContain("Updated")
+    expect(stdout).toContain("p-real-1")
+    expect(stdout).toContain("v2")
+    expect(stdout).toContain("2026-12-17 10:30")
   })
 
   test("portrait resolves current_version_id when version-id is omitted", async () => {
@@ -374,6 +534,50 @@ describe("persona asset, version, and background commands", () => {
     })
     expect(JSON.parse(stdout)).toEqual({ p1: 4, p2: 1 })
   })
+
+  test("background set --json never injects _notice into dynamic persona_id revision map", async () => {
+    const home = mkdtempSync(join(tmpdir(), "mizzen-persona-bg-notice-"))
+    const configDir = join(home, ".mizzen")
+    mkdirSync(configDir)
+    writeFileSync(join(configDir, "update-state.json"), JSON.stringify({
+      latestVersion: "99.0.0",
+      checkedAt: Date.now(),
+    }))
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return Response.json({ p1: 5 })
+      },
+    })
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      api: { base_url: server.url.toString(), site_url: "https://mizzen.top", timeout: 5 },
+    }))
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: home,
+      MIZZEN_API_KEY: "mk_test_key",
+    }
+    delete env["CI"]
+
+    try {
+      const cli = Bun.spawn(
+        [process.execPath, "src/index.ts", "persona", "background", "set", "p1", "--content", "Context", "--json"],
+        { cwd: process.cwd(), env, stdout: "pipe", stderr: "pipe" },
+      )
+      const [out, err, code] = await Promise.all([
+        new Response(cli.stdout).text(),
+        new Response(cli.stderr).text(),
+        cli.exited,
+      ])
+      expect(code).toBe(0)
+      expect(JSON.parse(out)).toEqual({ p1: 5 })
+      expect(Object.keys(JSON.parse(out))).toEqual(["p1"])
+      expect(err).toContain("99.0.0")
+    } finally {
+      server.stop(true)
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })
 
 describe("persona sample, estimate, build, update, and grouping commands", () => {
@@ -419,9 +623,52 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
       project_ids: ["proj-1"],
       include_inferred: true,
     })
+
+    // Human table renders backend Candidate fields sample_id and project_ids[]
+    stdout = ""
+    replies.push({
+      body: {
+        items: [
+          {
+            sample_id: "11111111-1111-4111-8111-111111111111",
+            name: "fgd-09-004",
+            project_ids: ["22222222-2222-4222-8222-222222222222"],
+            tags: [{ tag_id: "t1", value: "A" }],
+          },
+          {
+            id: "legacy-s2",
+            name: "Bob",
+            project_title: "Legacy Study",
+            tags: [],
+          },
+        ],
+        next_after: null,
+        total: 2,
+      },
+    })
+    await run("sample", "search", "--limit", "5")
+    expect(stdout).toContain("11111111-1111-4111-8111-111111111111")
+    expect(stdout).toContain("22222222-2222-4222-8222-222222222222")
+    expect(stdout).toContain("legacy-s2")
+    expect(stdout).toContain("Legacy Study")
   })
 
-  test("estimate supports both shortcut flags and raw --input JSON with real CreditEstimate response", async () => {
+  test("estimate supports both shortcut flags and raw --input JSON and blocks --include-balance on unsupported kinds", async () => {
+    // Reject --include-balance for research and grouping_start before HTTP
+    await expect(
+      run("estimate", "--input", '{"kind":"research","persona_ids":["p1"],"spec":{"kind":"batch_qa","questions":["q"]}}', "--include-balance"),
+    ).rejects.toThrow("exit:1")
+    expect(stderr).toContain("--include-balance is only supported for build, update, grouping_confirm")
+    expect(stderr).toContain("mizzen-cli credits")
+    expect(calls).toHaveLength(0)
+
+    stderr = ""
+    await expect(
+      run("estimate", "--input", '{"kind":"grouping_start","sample_count":10}', "--include-balance"),
+    ).rejects.toThrow("exit:1")
+    expect(stderr).toContain('got kind "grouping_start"')
+    expect(calls).toHaveLength(0)
+
     replies.push(
       {
         body: {
@@ -433,6 +680,15 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
           available_credits: 500,
           sufficient: true,
           billing_channel: "wallet",
+        },
+      },
+      {
+        body: {
+          kind: "exact_formula",
+          min_credits: 20,
+          max_credits: 20,
+          available_credits: 500,
+          sufficient: true,
         },
       },
       {
@@ -455,8 +711,12 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(JSON.parse(stdout).sufficient).toBe(true)
 
     stdout = ""
+    await run("estimate", "--input", '{"kind":"build","sample_ids":["s1"]}', "--include-balance", "--json")
+    expect(calls[1]?.body).toEqual({ kind: "build", sample_ids: ["s1"], include_balance: true })
+
+    stdout = ""
     await run("estimate", "--input", '{"kind":"research","persona_ids":["p1"]}')
-    expect(calls[1]?.body).toEqual({ kind: "research", persona_ids: ["p1"] })
+    expect(calls[2]?.body).toEqual({ kind: "research", persona_ids: ["p1"] })
     expect(stdout).toContain("Min Credits")
     expect(stdout).toContain("120")
   })
@@ -548,16 +808,46 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(new URL(calls[5]!.url).pathname).toBe("/open/v1/personas/tasks/t-batch-1")
     expect(JSON.parse(stdout).id).toBe("t-batch-1")
   })
+
+  test("grouping get renders nested proposal.groups with group_id, member_ids, proposal.status, and unassigned_ids", async () => {
+    replies.push({
+      body: {
+        task_id: "t-grp-nested",
+        status: "succeeded",
+        proposal_id: "a".repeat(64),
+        proposal: {
+          status: "awaiting_confirmation",
+          explanation: "Split by price sensitivity",
+          unassigned_ids: ["s5"],
+          groups: [
+            { group_id: "G01", name: "预算敏感型", member_ids: ["s1", "s2", "s3"] },
+            { group_id: "G02", name: "体验优先型", member_ids: ["s4"] },
+          ],
+        },
+      },
+    })
+    await run("grouping", "get", "t-grp-nested")
+    expect(stdout).toContain("t-grp-nested")
+    expect(stdout).toContain("awaiting_confirmation")
+    expect(stdout).toContain("Unassigned")
+    expect(stdout).toContain("G01")
+    expect(stdout).toContain("预算敏感型")
+    expect(stdout).toContain("3")
+    expect(stdout).toContain("G02")
+    expect(stdout).toContain("体验优先型")
+  })
 })
 
 describe("persona attachment, chat, research, and task commands", () => {
-  test("attachment upload signs, PUTs bytes, and prints AttachmentRef JSON", async () => {
+  test("attachment upload renders human table by default and pure JSON with empty stderr under --json", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-persona-up-"))
     const audioFile = join(dir, "clip.m4a")
     writeFileSync(audioFile, Buffer.from([1, 2, 3, 4]))
 
     replies.push(
       { body: { uploadUrl: "https://storage.example/put?sig=9", objectKey: "personas/att/clip.m4a", contentType: "audio/mp4" } },
+      { body: {} },
+      { body: { uploadUrl: "https://storage.example/put?sig=10", objectKey: "personas/att/clip2.m4a", contentType: "audio/mp4" } },
       { body: {} },
     )
     await run("attachment", "upload", audioFile)
@@ -566,9 +856,65 @@ describe("persona attachment, chat, research, and task commands", () => {
     expect(calls[1]?.method).toBe("PUT")
     expect(calls[1]?.url).toBe("https://storage.example/put?sig=9")
     expect(calls[1]?.headers["content-type"]).toBe("audio/mp4")
+    expect(stdout).toContain("Filename")
+    expect(stdout).toContain("clip.m4a")
+    expect(stdout).toContain("personas/att/clip.m4a")
+    expect(stderr).toContain("Uploaded 1 attachment(s)")
+
+    stdout = ""
+    stderr = ""
+    await run("attachment", "upload", audioFile, "--json")
     expect(JSON.parse(stdout)).toEqual({
-      attachments: [{ filename: "clip.m4a", media_type: "audio/mp4", object_key: "personas/att/clip.m4a" }],
+      attachments: [{ filename: "clip.m4a", media_type: "audio/mp4", object_key: "personas/att/clip2.m4a" }],
     })
+    expect(stderr).toBe("")
+  })
+
+  test("chat ask rejects blank question and blank stdin when no --attach is provided", async () => {
+    expect(() => resolveChatAskQuestion("-", {}, () => "   \n\t ")).toThrow("non-empty question")
+    expect(() => resolveChatAskQuestion("   ", {})).toThrow("non-empty question")
+    expect(() => resolveChatAskQuestion(undefined, {})).toThrow("non-empty question")
+    expect(resolveChatAskQuestion("-", {}, () => "  hi from stdin \n")).toBe("hi from stdin")
+    expect(resolveChatAskQuestion(undefined, { attach: ["img.png"] })).toBe("")
+    expect(resolveChatAskQuestion("-", { attach: ["img.png"] }, () => "   ")).toBe("")
+
+    await expect(run("chat", "ask", "sess-1", "   ")).rejects.toThrow("exit:1")
+    expect(calls).toHaveLength(0)
+    expect(stderr).toContain("non-empty question")
+  })
+
+  test("chat list formats multi-participant sessions without hiding the second participant", async () => {
+    const p1 = "11111111-1111-4111-8111-111111111111"
+    const p2 = "22222222-2222-4222-8222-222222222222"
+    expect(
+      formatSessionParticipantsCompact({
+        id: "s-uuid-group",
+        kind: "group_discussion",
+        participants: [{ persona_id: p1, version_id: "v1" }, { persona_id: p2, version_id: "v2" }],
+      }),
+    ).toBe("11111111, 22222222")
+
+    replies.push({
+      body: [
+        {
+          id: "sess-group-1",
+          kind: "group_discussion",
+          subject: "SUV comparison",
+          participants: [{ persona_id: p1, version_id: "v1" }, { persona_id: p2, version_id: "v2" }],
+          participant_names: { [p1]: "沈岚", [p2]: "顾宁" },
+          created_at: "2026-12-17T10:00:00Z",
+        },
+        {
+          id: "sess-1v1",
+          persona_id: p1,
+          subject: "Solo",
+          created_at: "2026-12-17T09:00:00Z",
+        },
+      ],
+    })
+    await run("chat", "list")
+    expect(stdout).toContain("沈岚, 顾宁")
+    expect(stdout).toContain(p1)
   })
 
   test("chat ask streams SSE by default with attachments and supports --no-stream", async () => {
@@ -717,7 +1063,18 @@ describe("persona attachment, chat, research, and task commands", () => {
     stdout = ""
     await run("chat", "share", "create", "sess-1", "--turns", "t1")
     expect(stdout).toContain("share-1")
+    expect(stdout).toContain("Share URL")
+    expect(stdout).toContain("https://mizzen.top/persona/share#token=tok_secret_123")
     expect(stdout).toContain("tok_secret_123")
+
+    // Verify chat ask --help documents <question> ordering before --attach/--personas
+    const helpProgram = new Command()
+    registerPersonaCommand(helpProgram)
+    const chatAskCmd = helpProgram.commands[0]?.commands.find((c) => c.name() === "chat")?.commands.find((c) => c.name() === "ask")
+    const helpText = chatAskCmd?.helpInformation() ?? ""
+    expect(helpText).toContain("--attach")
+    expect(helpText).toContain("--personas")
+    expect(helpText).toContain("before --attach/--personas")
 
     await run("chat", "share", "revoke", "sess-1", "share-1")
 
@@ -866,6 +1223,12 @@ describe("persona attachment, chat, research, and task commands", () => {
       },
       {
         kind: "binary",
+        contentType: "image/png",
+        data: new Uint8Array([4, 5]),
+        headers: { "Content-Disposition": 'attachment; filename="chart2.png"' },
+      },
+      {
+        kind: "binary",
         contentType: "text/markdown; charset=utf-8",
         data: new TextEncoder().encode("# Summary"),
       },
@@ -874,6 +1237,12 @@ describe("persona attachment, chat, research, and task commands", () => {
     await run("research", "material", "t-res-1", "0", "--output", outPath, "--json")
     expect(Array.from(readFileSync(outPath))).toEqual([1, 2, 3])
     expect(JSON.parse(stdout)).toMatchObject({ path: outPath, content_type: "image/png", bytes: 3, filename: "chart.png" })
+    expect(stderr).toBe("")
+
+    stdout = ""
+    stderr = ""
+    await run("research", "material", "t-res-1", "0", "--output", outPath)
+    expect(stderr).toContain("Saved material #0")
 
     stdout = ""
     await run("research", "material", "t-res-1", "1")
@@ -883,11 +1252,12 @@ describe("persona attachment, chat, research, and task commands", () => {
   test("task list/get/usage/retry/cancel hit expected endpoints and surface error hints", async () => {
     replies.push(
       { body: [{ id: "t1", kind: "research", status: "running", progress: 40 }] },
-      { body: { id: "t1", kind: "research", status: "running", stage: "interviewing", progress: 40 } },
+      { body: { id: "t1", kind: "research", status: "succeeded", stage: "done", progress: 100, error: {} } },
       { body: { total_credits: 12.5, input_tokens: 1000 } },
       { body: { task_id: "t1", status: "queued", generation: 2 } },
       { body: { task_id: "t1", status: "cancelled", generation: 2 } },
       { status: 404, body: { error: { code: 404, error_code: "persona_not_enabled", message: "Persona disabled" } } },
+      { status: 409, body: { error: { code: 409, error_code: "persona_disabled", message: "{'error_code': 'persona_disabled'}" } } },
     )
 
     await run("task", "list", "--research-only", "--limit", "5", "--json")
@@ -896,7 +1266,10 @@ describe("persona attachment, chat, research, and task commands", () => {
     expect(u0.searchParams.get("research_only")).toBe("true")
     expect(u0.searchParams.get("limit")).toBe("5")
 
+    stdout = ""
     await run("task", "get", "t1")
+    expect(stdout).not.toContain("Error")
+    expect(stdout).not.toContain("{}")
     await run("task", "usage", "t1")
     stdout = ""
     await run("task", "retry", "t1")
@@ -913,5 +1286,11 @@ describe("persona attachment, chat, research, and task commands", () => {
     await expect(run("list")).rejects.toThrow("exit:1")
     expect(stderr).toContain("persona_not_enabled")
     expect(stderr).toContain("workspace administrator")
+
+    stderr = ""
+    await expect(run("chat", "start", "p-disabled")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("persona_disabled: Persona is disabled")
+    expect(stderr).not.toContain("{'error_code'")
+    expect(stderr).toContain("Hint:")
   })
 })
