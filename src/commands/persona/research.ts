@@ -580,7 +580,6 @@ export function registerPersonaResearchCommands(persona: Command): void {
 
         if (opts.output) {
           writeFileSync(opts.output, res.data)
-          success(`Saved material #${index} (${res.data.byteLength} bytes, ${res.contentType}) to ${opts.output}`)
           if (opts.json) {
             printJsonDocument({
               path: opts.output,
@@ -588,7 +587,9 @@ export function registerPersonaResearchCommands(persona: Command): void {
               bytes: res.data.byteLength,
               ...(res.filename ? { filename: res.filename } : {}),
             })
+            return
           }
+          success(`Saved material #${index} (${res.data.byteLength} bytes, ${res.contentType}) to ${opts.output}`)
           return
         }
 

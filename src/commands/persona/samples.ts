@@ -158,12 +158,18 @@ export function registerPersonaSampleCommands(persona: Command): void {
 
         printData(
           ["Sample ID", "Name", "Project", "Tags"],
-          items.map((item) => [
-            item.id,
-            truncate(item.name ?? item.label ?? item.participant_name ?? "-", 32),
-            truncate(item.project_title ?? item.project_id ?? "-", 32),
-            truncate(formatSimpleValue(item.tags), 40),
-          ]),
+          items.map((item) => {
+            const sampleId = item.sample_id ?? item.id ?? "-"
+            const project = Array.isArray(item.project_ids)
+              ? (item.project_ids.length > 0 ? item.project_ids.join(", ") : "-")
+              : (item.project_title ?? item.project_id ?? "-")
+            return [
+              sampleId,
+              truncate(item.name ?? item.label ?? item.participant_name ?? "-", 32),
+              truncate(project, 76),
+              truncate(formatSimpleValue(item.tags), 40),
+            ]
+          }),
           data,
         )
         if (data.next_after) {
@@ -180,7 +186,10 @@ export function registerPersonaSampleCommands(persona: Command): void {
     .option("--kind <kind>", "Shortcut estimate kind: build, update, grouping_confirm")
     .option("--sample-ids <ids...>", "Sample UUIDs for shortcut estimation")
     .option("--group-count <n>", "Group count (for grouping_confirm)")
-    .option("--include-balance", "Include current workspace credit balance")
+    .option(
+      "--include-balance",
+      "Include workspace credit balance (only for build, update, grouping_confirm; use 'mizzen-cli credits' otherwise)",
+    )
     .option("--input <json>", "Arbitrary estimate request JSON string")
     .option("--file <path>", "Path to estimate request JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
@@ -204,6 +213,17 @@ export function registerPersonaSampleCommands(persona: Command): void {
           if (sampleIds.length > 0) body["sample_ids"] = sampleIds
           if (opts.groupCount !== undefined) body["group_count"] = parsePositiveInt(opts.groupCount, "--group-count")
           if (opts.includeBalance) body["include_balance"] = true
+
+          if (Object.hasOwn(body, "include_balance") && body["include_balance"] !== undefined) {
+            const resolvedKind = typeof body["kind"] === "string" ? body["kind"] : undefined
+            if (!resolvedKind || !ESTIMATE_SHORTCUT_KINDS.has(resolvedKind)) {
+              throw new Error(
+                `--include-balance / include_balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
+                + (resolvedKind ? ` (got kind "${resolvedKind}")` : "")
+                + ". Use `mizzen-cli credits` to check workspace credit balance.",
+              )
+            }
+          }
         } else {
           if (!opts.kind) {
             throw new Error(

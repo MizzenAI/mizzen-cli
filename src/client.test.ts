@@ -8,7 +8,7 @@ import {
   SseParser,
   UpgradeRequiredError,
 } from "./client"
-import { personaErrorHint } from "./errors"
+import { formatPersonaErrorDetail, personaErrorHint } from "./errors"
 import * as config from "./config"
 import * as auth from "./auth"
 import { ConfigSchema } from "./types/config"
@@ -181,6 +181,26 @@ describe("MizzenClient query params, SSE, and binary responses", () => {
     }
   })
 
+  test("postSse unwraps backend error envelope { error: { code, error_code, message } }", async () => {
+    spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
+    spyOn(auth, "loadApiKey").mockReturnValue("test-key")
+    const stream = sseStreamFromChunks([
+      'event: error\ndata: {"error":{"code":409,"error_code":"persona_turn_in_progress","message":"Turn already running"}}\n\n',
+    ])
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status: 200 }))
+
+    try {
+      await new MizzenClient().postSse("/personas/sessions/s1/turns", { request_id: "r1", question: "hi" })
+      throw new Error("Expected ApiError")
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError)
+      const apiErr = err as ApiError
+      expect(apiErr.status).toBe(409)
+      expect(apiErr.code).toBe("persona_turn_in_progress")
+      expect(apiErr.detail).toBe("persona_turn_in_progress: Turn already running")
+    }
+  })
+
   test("postSse throws ApiError when stream closes before receiving turn event", async () => {
     spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
     spyOn(auth, "loadApiKey").mockReturnValue("test-key")
@@ -277,12 +297,53 @@ describe("MizzenClient query params, SSE, and binary responses", () => {
   })
 })
 
-describe("personaErrorHint", () => {
-  test("returns actionable hints for persona and credit errors only", () => {
-    expect(personaErrorHint(new ApiError(403, "disabled", { error_code: "persona_not_enabled" }))).toContain("not enabled")
+describe("personaErrorHint and formatPersonaErrorDetail", () => {
+  test("returns actionable hints for all backend persona, scope, readonly, video, and credit errors", () => {
+    expect(personaErrorHint(new ApiError(404, "disabled", { error_code: "persona_not_enabled" }))).toContain("not enabled")
     expect(personaErrorHint(new ApiError(403, "readonly", { error_code: "READONLY_MODE" }))).toContain("read-only")
+    expect(personaErrorHint(new ApiError(403, "readonly", { error_code: "company_readonly" }))).toContain("read-only")
+    expect(personaErrorHint(new ApiError(403, "scope", { error_code: "api_scope_missing" }))).toContain("permission scope")
     expect(personaErrorHint(new ApiError(409, "unavailable", { error_code: "persona_not_available" }))).toContain("persona list")
+    expect(personaErrorHint(new ApiError(409, "disabled", { error_code: "persona_disabled" }))).toContain("disabled")
+    expect(personaErrorHint(new ApiError(409, "deleted", { error_code: "persona_deleted" }))).toContain("deleted")
+    expect(personaErrorHint(new ApiError(404, "missing", { error_code: "persona_not_found" }))).toContain("persona list")
+    expect(personaErrorHint(new ApiError(409, "active", { error_code: "persona_has_active_task" }))).toContain("persona task list")
+    expect(personaErrorHint(new ApiError(409, "busy", { error_code: "persona_turn_in_progress" }))).toContain("already in progress")
+    expect(personaErrorHint(new ApiError(422, "video", { error_code: "persona_attachment_video_unsupported" }))).toContain("Video attachments")
+    expect(personaErrorHint(new ApiError(422, "video", { error_code: "persona_attachment_video_limit" }))).toContain("Too many video")
+    expect(personaErrorHint(new ApiError(422, "video", { error_code: "persona_attachment_video_too_large" }))).toContain("size or duration")
     expect(personaErrorHint(new ApiError(402, "insufficient"))).toContain("mizzen-cli credits")
     expect(personaErrorHint(new ApiError(404, "not found", { error_code: "not_found" }))).toBeUndefined()
+  })
+
+  test("replaces raw Python dict repr on Persona errors without altering non-Persona errors", () => {
+    const disabled = new ApiError(409, "persona_disabled: {'error_code': 'persona_disabled'}", {
+      code: 409,
+      error_code: "persona_disabled",
+      message: "{'error_code': 'persona_disabled'}",
+    })
+    expect(formatPersonaErrorDetail(disabled)).toBe("persona_disabled: Persona is disabled")
+
+    const notFound = new ApiError(404, "persona_not_found: {'error_code': 'persona_not_found'}", {
+      code: 404,
+      error_code: "persona_not_found",
+      message: "{'error_code': 'persona_not_found'}",
+    })
+    expect(formatPersonaErrorDetail(notFound)).toBe("persona_not_found: Persona not found")
+
+    const credits = new ApiError(402, "INSUFFICIENT_CREDITS: {'error_code': 'INSUFFICIENT_CREDITS'}", {
+      code: 402,
+      error_code: "INSUFFICIENT_CREDITS",
+      message: "{'error_code': 'INSUFFICIENT_CREDITS'}",
+      message_en: "Insufficient credits: available 0, required 5",
+    })
+    expect(formatPersonaErrorDetail(credits)).toBe("INSUFFICIENT_CREDITS: Insufficient credits: available 0, required 5")
+
+    const nonPersona = new ApiError(404, "INTERVIEW_NOT_FOUND: {'error_code': 'INTERVIEW_NOT_FOUND'}", {
+      code: 404,
+      error_code: "INTERVIEW_NOT_FOUND",
+      message: "{'error_code': 'INTERVIEW_NOT_FOUND'}",
+    })
+    expect(formatPersonaErrorDetail(nonPersona)).toBe("INTERVIEW_NOT_FOUND: {'error_code': 'INTERVIEW_NOT_FOUND'}")
   })
 })

@@ -206,10 +206,24 @@ export class SseParser {
 function buildSseError(data: unknown): ApiError {
   if (typeof data === "object" && data !== null && !Array.isArray(data)) {
     const obj = data as Record<string, unknown>
-    const status = typeof obj["status"] === "number" ? obj["status"] : 500
+    const errEnvelope =
+      typeof obj["error"] === "object" && obj["error"] !== null && !Array.isArray(obj["error"])
+        ? (obj["error"] as Record<string, unknown>)
+        : undefined
+    const status =
+      typeof obj["status"] === "number"
+        ? obj["status"]
+        : typeof errEnvelope?.["code"] === "number"
+          ? errEnvelope["code"]
+          : typeof obj["code"] === "number"
+            ? obj["code"]
+            : 500
     let detail = "Stream error"
     let details: Record<string, unknown> | undefined = obj
-    if (typeof obj["detail"] === "string" && obj["detail"]) {
+    if (errEnvelope) {
+      details = errEnvelope
+      detail = formatStructuredDetail(errEnvelope) ?? JSON.stringify(errEnvelope)
+    } else if (typeof obj["detail"] === "string" && obj["detail"]) {
       detail = obj["detail"]
     } else if (typeof obj["detail"] === "object" && obj["detail"] !== null && !Array.isArray(obj["detail"])) {
       details = obj["detail"] as Record<string, unknown>
