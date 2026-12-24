@@ -1345,6 +1345,14 @@ describe("persona attachment, chat, research, and task commands", () => {
   })
 
   test("interview forwards both legacy thread flags and surfaces the server's rejection", async () => {
+    const program = new Command()
+    registerPersonaCommand(program)
+    const research = program.commands[0]?.commands.find(command => command.name() === "research")
+    const help = research?.commands.find(command => command.name() === "interview")?.helpInformation()
+    expect(help).toContain("--batch-thread-id <uuid>")
+    expect(help).toContain("--previous-round-id <uuid>")
+    expect(help).toContain("--wait-timeout <seconds>")
+
     replies.push({ status: 422, body: { error: { code: 422, error_code: "persona_invalid_request", message: "continuing a conversation requires a batch prompt" } } })
     await expect(run("research", "interview", "--personas", personaId, "--project-id", versionId,
       "--batch-thread-id", taskId, "--previous-round-id", snapshot.snapshot_id)).rejects.toThrow("exit:1")
