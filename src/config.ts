@@ -40,6 +40,10 @@ export function loadConfig(): Config {
   } catch (err) {
     throw new Error(`Invalid ${CONFIG_FILE}: ${err instanceof Error ? err.message : String(err)}${RESET_HINT}`)
   }
+  // CLI <= 0.2 wrote a top-level `output` section that no longer exists; drop it instead of rejecting.
+  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && "output" in parsed) {
+    parsed = Object.fromEntries(Object.entries(parsed).filter(([key]) => key !== "output"))
+  }
   return validate(parsed, CONFIG_FILE, RESET_HINT)
 }
 

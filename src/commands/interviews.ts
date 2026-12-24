@@ -98,6 +98,8 @@ const FIELD_FLAGS = [
   ["language", "userLanguage"],
 ] as const
 
+type InterviewCommandOptions = InterviewFieldOptions & InterviewConfigOptions & { config?: string }
+
 /** Request fields shared by `interview create` and `interview update` (config is built separately). */
 export function interviewFieldsPayload(opts: InterviewFieldOptions): Record<string, unknown> {
   if (opts.sourceLanguage !== undefined && opts.autoSourceLanguage) {
@@ -278,13 +280,7 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--no-allow-anonymous", "Require respondent login")
     .option("--research-mode <mode>", "Research mode: idi (1-on-1) or fgd (focus group)")
     .option("--config <json>", "Extra raw interview settings merged into config (top-level keys replace existing ones)")
-    .action(async (opts: {
-      title: string; externalTitle?: string; description?: string; background?: string;
-      goal?: string; welcome?: string; closing?: string; language: string;
-      availableLanguages?: string; sourceLanguage?: string; autoSourceLanguage?: boolean;
-      mode?: string; talkMode?: string; tts?: boolean; allowAnonymous: boolean;
-      researchMode?: string; config?: string
-    }) => {
+    .action(async (opts: InterviewCommandOptions & { title: string; language: string; allowAnonymous: boolean }) => {
       const client = getClient()
       const body: Record<string, unknown> = {
         ...interviewFieldsPayload(opts),
@@ -332,13 +328,7 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--no-allow-anonymous", "Require respondent login")
     .option("--research-mode <mode>", "Research mode: idi or fgd")
     .option("--config <json>", "Extra raw interview settings merged into config (top-level keys replace existing ones)")
-    .action(async (slug: string, opts: {
-      title?: string; externalTitle?: string; description?: string; background?: string;
-      goal?: string; welcome?: string; closing?: string; language?: string;
-      availableLanguages?: string; sourceLanguage?: string; autoSourceLanguage?: boolean;
-      mode?: string; talkMode?: string; tts?: boolean; allowAnonymous?: boolean;
-      researchMode?: string; config?: string
-    }) => {
+    .action(async (slug: string, opts: InterviewCommandOptions) => {
       const client = getClient()
       const body = interviewFieldsPayload(opts)
       const rawConfig = opts.config ? parseConfigJson(opts.config) : {}

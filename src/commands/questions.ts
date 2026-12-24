@@ -22,12 +22,11 @@ async function attachAfterSave(slug: string, questionId: string, files: string[]
       media: [...(latest.media ?? []), ...uploaded],
     })
   } catch (err) {
-    // handleError prints ApiError.detail (not .message), so build a plain error carrying both.
-    const cause = err instanceof ApiError ? `[${err.status}] ${err.detail}` : err instanceof Error ? err.message : String(err)
-    throw new Error(
-      `Question ${questionId} was saved, but attaching files failed: ${cause}\n`
-        + `Retry with: mizzen-cli outline question update ${slug} ${questionId} --attach <files...>`,
-    )
+    const prefix = `Question ${questionId} was saved, but attaching files failed: `
+    const retry = `\nRetry with: mizzen-cli outline question update ${slug} ${questionId} --attach <files...>`
+    // Keep ApiError (status, error_code, details) so handleError still prints its structured hints.
+    if (err instanceof ApiError) throw new ApiError(err.status, prefix + err.detail + retry, err.details)
+    throw new Error(prefix + (err instanceof Error ? err.message : String(err)) + retry)
   }
 }
 

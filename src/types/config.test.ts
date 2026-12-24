@@ -24,4 +24,9 @@ describe("ConfigSchema defaults", () => {
     expect(() => ConfigSchema.parse({ api: { timeout: 0 } })).toThrow()
     expect(() => ConfigSchema.parse({ api: { base_url: "not a url" } })).toThrow()
   })
+
+  test("unknown keys are rejected so a typo never falls back to production", () => {
+    expect(() => ConfigSchema.parse({ api: { baseUrl: "https://api.example.test" } })).toThrow()
+    expect(() => ConfigSchema.parse({ apii: {} })).toThrow()
+  })
 })

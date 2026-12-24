@@ -171,6 +171,20 @@ describe("outline authoring commands", () => {
     })
   })
 
+  test("attach failure after save keeps the API error hint and the retry command", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
+    const file = join(dir, "card.png")
+    writeFileSync(file, Buffer.from([137, 80, 78, 71]))
+    responses.push(
+      { body: { action: "created", question: { id: "q9", readableId: "Q9", text: "看图" } } },
+      { status: 403, body: { error: { code: 403, type: "http_error", error_code: "api_scope_missing", message: "Missing scope" } } },
+    )
+    await expect(run("outline", "question", "add", "s1", "sec", "--text", "看图", "--attach", file)).rejects.toThrow("exit:1")
+    expect(stderr).toContain("[403] Question q9 was saved, but attaching files failed: api_scope_missing: Missing scope")
+    expect(stderr).toContain("--attach <files...>")
+    expect(stderr).toContain("permission scope")
+  })
+
   test("question add rejected by the server uploads nothing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
     const file = join(dir, "card.png")

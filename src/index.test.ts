@@ -29,6 +29,20 @@ describe("broken local files fail closed", () => {
     expect(stderr).toContain("api.timeout")
   })
 
+  test("a misspelled api key is reported instead of using the production default", async () => {
+    const { stderr, exitCode } = await runWithHome(
+      { "config.json": JSON.stringify({ api: { baseUrl: "https://api.example.test" } }) }, ["interview", "list"])
+    expect(exitCode).toBe(1)
+    expect(stderr).toContain("baseUrl")
+    expect(stderr).toContain("mizzen-cli config reset")
+  })
+
+  test("the legacy output section written by CLI <= 0.2 is still accepted", async () => {
+    const legacy = { api: { base_url: "http://127.0.0.1:9", site_url: "https://mizzen.top", timeout: 1 }, output: { format: "table", color: true } }
+    const { stderr } = await runWithHome({ "config.json": JSON.stringify(legacy) }, ["config", "show"])
+    expect(stderr).not.toContain("Invalid")
+  })
+
   test.each(["{oops mk_secret_fragment", "null", JSON.stringify({ api_key: 1 })])(
     "unusable credentials.json %s exits 1 with a set-key hint and never echoes the file",
     async (content) => {
