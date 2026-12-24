@@ -1344,6 +1344,16 @@ describe("persona attachment, chat, research, and task commands", () => {
     ])
   })
 
+  test("interview forwards both legacy thread flags and surfaces the server's rejection", async () => {
+    replies.push({ status: 422, body: { error: { code: 422, error_code: "persona_invalid_request", message: "continuing a conversation requires a batch prompt" } } })
+    await expect(run("research", "interview", "--personas", personaId, "--project-id", versionId,
+      "--batch-thread-id", taskId, "--previous-round-id", snapshot.snapshot_id)).rejects.toThrow("exit:1")
+    expect(calls[0]?.body).toMatchObject({
+      batch_thread_id: taskId, previous_batch_round_id: snapshot.snapshot_id, spec: { kind: "interview", project_id: versionId },
+    })
+    expect(stderr).toContain("persona_invalid_request")
+  })
+
   test("research shortcuts construct valid ResearchRequest specs and validate mutual exclusions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-persona-res-"))
     const doc = join(dir, "spec.md")

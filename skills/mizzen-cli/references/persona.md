@@ -388,10 +388,10 @@ mizzen-cli persona research plan \
 mizzen-cli persona research run (--input '<json>' | --file <path>) \
   [--idempotency-key <key>] [--wait] [--poll-interval 2] [--wait-timeout 600] [--json]
 
-# 快捷入口 1：模拟访谈
+# 快捷入口 1：模拟访谈。保留两个线程参数以兼容已有脚本，当前 Open API 仅支持续接 prompt 型问答与产品评测，模拟访谈传入会返回 422。
 mizzen-cli persona research interview \
   --project-id <uuid> --personas <ids...> [--focus <questions...>] \
-  [--idempotency-key <key>] [--wait] [--json]
+  [--batch-thread-id <uuid>] [--previous-round-id <uuid>] [--idempotency-key <key>] [--wait] [--json]
 
 # 快捷入口 2：批量问答（--prompt 与 --question 互斥；--format/--reply-only/--attach 仅限 --prompt）
 mizzen-cli persona research ask \

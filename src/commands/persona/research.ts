@@ -213,11 +213,15 @@ export function registerPersonaResearchCommands(persona: Command): void {
     .requiredOption("--project-id <uuid>", "Interview project UUID (from `persona research projects`)")
     .requiredOption("--personas <ids...>", "Persona UUIDs (space or comma separated)")
     .option("--focus <questions...>", "Report focus questions")
+    .option("--batch-thread-id <uuid>", "Forward a batch thread UUID (current API rejects interview continuations)")
+    .option("--previous-round-id <uuid>", "Forward the previous round UUID with --batch-thread-id")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
     .action(async (opts: TaskOptions & {
       projectId: string
       personas: string[]
       focus?: string[]
+      batchThreadId?: string
+      previousRoundId?: string
       idempotencyKey?: string
     }) => {
       try {
@@ -227,6 +231,8 @@ export function registerPersonaResearchCommands(persona: Command): void {
         const body: ResearchRequest = {
           idempotency_key: resolveIdempotencyKey(opts.idempotencyKey),
           persona_ids: personaIds,
+          ...(opts.batchThreadId ? { batch_thread_id: opts.batchThreadId } : {}),
+          ...(opts.previousRoundId ? { previous_batch_round_id: opts.previousRoundId } : {}),
           spec: {
             kind: "interview",
             project_id: opts.projectId,
