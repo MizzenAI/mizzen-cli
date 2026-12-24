@@ -1,8 +1,8 @@
 import { Command } from "commander"
 import { getClient, type QueryParams } from "../../client"
-import { handleError } from "../../errors"
 import { info, printData, printJsonDocument, printKeyValue } from "../../output"
 import {
+  personaAction,
   requireList,
   collectOption,
   formatSimpleValue,
@@ -26,67 +26,45 @@ export function registerPersonaSampleCommands(persona: Command): void {
     .command("projects")
     .description("List sample source projects")
     .option("--json", "Output raw JSON")
-    .action(async (opts: { json?: boolean }) => {
-      try {
-        const data = await getClient().get<{ items: SampleProject[] }>("/personas/samples/projects")
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+    .action(personaAction(async (opts: { json?: boolean }) => {
+      const data = await getClient().get<{ items: SampleProject[] }>("/personas/samples/projects")
+      if (opts.json) return printJsonDocument(data)
 
-        const items = requireList(data.items)
-        if (items.length === 0) {
-          info("No sample projects found.")
-          return
-        }
+      const items = requireList(data.items)
+      if (!items.length) return info("No sample projects found.")
 
-        printData(
-          ["Project ID", "Title"],
-          items.map((p) => [
-            p.id,
-            truncate(p.title || "(untitled)", 60),
-          ]),
-          data,
-        )
-      } catch (err) {
-        handleError(err)
-      }
-    })
+      printData(
+        ["Project ID", "Title"],
+        items.map((p) => [
+          p.id,
+          truncate(p.title || "(untitled)", 60),
+        ]),
+      )
+    }))
 
   sample
     .command("tags")
     .description("List sample tag definitions")
     .option("--json", "Output raw JSON")
-    .action(async (opts: { json?: boolean }) => {
-      try {
-        const data = await getClient().get<{ items: SampleTag[] }>("/personas/samples/tags")
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+    .action(personaAction(async (opts: { json?: boolean }) => {
+      const data = await getClient().get<{ items: SampleTag[] }>("/personas/samples/tags")
+      if (opts.json) return printJsonDocument(data)
 
-        const items = requireList(data.items)
-        if (items.length === 0) {
-          info("No sample tags found.")
-          return
-        }
+      const items = requireList(data.items)
+      if (!items.length) return info("No sample tags found.")
 
-        printData(
-          ["Tag ID", "Name", "Theme", "Type", "Options", "Official"],
-          items.map((t) => [
-            t.id,
-            truncate(t.name, 32),
-            truncate(t.theme ?? "-", 24),
-            t.value_type ?? "-",
-            truncate(t.options.join(", "), 48),
-            t.official ? "yes" : "no",
-          ]),
-          data,
-        )
-      } catch (err) {
-        handleError(err)
-      }
-    })
+      printData(
+        ["Tag ID", "Name", "Theme", "Type", "Options", "Official"],
+        items.map((t) => [
+          t.id,
+          truncate(t.name, 32),
+          truncate(t.theme ?? "-", 24),
+          t.value_type ?? "-",
+          truncate(t.options.join(", "), 48),
+          t.official ? "yes" : "no",
+        ]),
+      )
+    }))
 
   sample
     .command("search")
@@ -101,7 +79,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
     .option("--input <json>", "SampleQuery JSON string")
     .option("--file <path>", "Path to SampleQuery JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(personaAction(async (opts: {
       search?: string
       projectId: string[]
       sampleIds?: string[]
@@ -113,52 +91,41 @@ export function registerPersonaSampleCommands(persona: Command): void {
       file?: string
       json?: boolean
     }) => {
-      try {
-        const base = readJsonInput(opts) ?? {}
-        const body: SampleQuery = { ...base }
+      const base = readJsonInput(opts) ?? {}
+      const body: SampleQuery = { ...base }
 
-        if (opts.search !== undefined) body.search = opts.search
-        const projectIds = normalizeIdList(opts.projectId)
-        if (projectIds.length > 0) body.project_ids = projectIds
-        const sampleIds = normalizeIdList(opts.sampleIds)
-        if (sampleIds.length > 0) body.sample_ids = sampleIds
-        if (opts.match !== undefined) body.match = opts.match
-        const includeInferred = parseOptionalBoolean(opts.includeInferred, "--include-inferred")
-        if (includeInferred !== undefined) body.include_inferred = includeInferred
+      if (opts.search !== undefined) body.search = opts.search
+      const projectIds = normalizeIdList(opts.projectId)
+      if (projectIds.length > 0) body.project_ids = projectIds
+      const sampleIds = normalizeIdList(opts.sampleIds)
+      if (sampleIds.length > 0) body.sample_ids = sampleIds
+      if (opts.match !== undefined) body.match = opts.match
+      const includeInferred = parseOptionalBoolean(opts.includeInferred, "--include-inferred")
+      if (includeInferred !== undefined) body.include_inferred = includeInferred
 
-        const params: QueryParams = {}
-        if (opts.after !== undefined) params["after"] = opts.after
-        if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
+      const params: QueryParams = {}
+      if (opts.after !== undefined) params["after"] = opts.after
+      if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
 
-        const data = await getClient().post<SampleSearchResponse>("/personas/samples/search", body, { params })
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+      const data = await getClient().post<SampleSearchResponse>("/personas/samples/search", body, { params })
+      if (opts.json) return printJsonDocument(data)
 
-        const items = requireList(data.items)
-        if (items.length === 0) {
-          info("No samples matched the search query.")
-          return
-        }
+      const items = requireList(data.items)
+      if (!items.length) return info("No samples matched the search query.")
 
-        printData(
-          ["Sample ID", "Name", "Project", "Tags"],
-          items.map(item => [
-            item.sample_id,
-            truncate(item.name, 32),
-            truncate(item.project_ids.join(", "), 76),
-            truncate(formatSimpleValue(item.tags), 40),
-          ]),
-          data,
-        )
-        if (data.next_after) {
-          info(`Total: ${data.total ?? items.length}. Next cursor: --after ${data.next_after}`)
-        }
-      } catch (err) {
-        handleError(err)
+      printData(
+        ["Sample ID", "Name", "Project", "Tags"],
+        items.map(item => [
+          item.sample_id,
+          truncate(item.name, 32),
+          truncate(item.project_ids.join(", "), 76),
+          truncate(formatSimpleValue(item.tags), 40),
+        ]),
+      )
+      if (data.next_after) {
+        info(`Total: ${data.total ?? items.length}. Next cursor: --after ${data.next_after}`)
       }
-    })
+    }))
 
   persona
     .command("estimate")
@@ -173,7 +140,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
     .option("--input <json>", "Estimate JSON (supports snapshot_id for build, update, grouping_confirm and grouping_start)")
     .option("--file <path>", "Path to estimate request JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(personaAction(async (opts: {
       kind?: string
       sampleIds?: string[]
       groupCount?: string
@@ -182,61 +149,54 @@ export function registerPersonaSampleCommands(persona: Command): void {
       file?: string
       json?: boolean
     }) => {
-      try {
-        const jsonBody = readJsonInput(opts)
-        const body = jsonBody ?? {}
-        const sampleIds = normalizeIdList(opts.sampleIds)
-        if (!jsonBody) {
-          if (!opts.kind || !ESTIMATE_SHORTCUT_KINDS.has(opts.kind)) {
-            throw new Error(`Use --input/--file or --kind <${[...ESTIMATE_SHORTCUT_KINDS].join("|")}> --sample-ids <ids...>`)
-          }
-          if (!sampleIds.length) throw new Error("--sample-ids is required for shortcut estimates")
+      const jsonBody = readJsonInput(opts)
+      const body = jsonBody ?? {}
+      const sampleIds = normalizeIdList(opts.sampleIds)
+      if (!jsonBody) {
+        if (!opts.kind || !ESTIMATE_SHORTCUT_KINDS.has(opts.kind)) {
+          throw new Error(`Use --input/--file or --kind <${[...ESTIMATE_SHORTCUT_KINDS].join("|")}> --sample-ids <ids...>`)
         }
-        if (opts.kind !== undefined) body.kind = opts.kind
-        if (sampleIds.length) body.sample_ids = sampleIds
-        if (opts.groupCount !== undefined) body.group_count = parsePositiveInt(opts.groupCount, "--group-count")
-        if (opts.includeBalance) body.include_balance = true
-
-        const kind = typeof body.kind === "string" ? body.kind : ""
-        if (Object.hasOwn(body, "include_balance") && !ESTIMATE_SHORTCUT_KINDS.has(kind)) {
-          throw new Error(
-            `--include-balance / include_balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
-            + (kind ? ` (got kind "${kind}")` : "")
-            + ". Use `mizzen-cli credits` to check workspace credit balance.",
-          )
-        }
-        const data = await getClient().post<CreditEstimate>("/personas/estimates", body)
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
-
-        const pairs: Array<[string, string]> = []
-        const keyMap: Array<[keyof CreditEstimate, string]> = [
-          ["kind", "Estimate Kind"],
-          ["min_credits", "Min Credits"],
-          ["max_credits", "Max Credits"],
-          ["record_count", "Records"],
-          ["group_count", "Groups"],
-          ["cached_sample_count", "Cached Samples"],
-          ["transcript_mb", "Transcript (MB)"],
-          ["formula_code", "Formula"],
-          ["available_credits", "Available Credits"],
-          ["sufficient", "Sufficient"],
-          ["billing_channel", "Billing Channel"],
-        ]
-        for (const [field, label] of keyMap) {
-          if (data[field] !== undefined && data[field] !== null) {
-            pairs.push([label, formatSimpleValue(data[field])])
-          }
-        }
-        if (pairs.length > 0) {
-          printKeyValue(pairs)
-        } else {
-          printObjectSummary(data)
-        }
-      } catch (err) {
-        handleError(err)
+        if (!sampleIds.length) throw new Error("--sample-ids is required for shortcut estimates")
       }
-    })
+      if (opts.kind !== undefined) body.kind = opts.kind
+      if (sampleIds.length) body.sample_ids = sampleIds
+      if (opts.groupCount !== undefined) body.group_count = parsePositiveInt(opts.groupCount, "--group-count")
+      if (opts.includeBalance) body.include_balance = true
+
+      const kind = typeof body.kind === "string" ? body.kind : ""
+      if (Object.hasOwn(body, "include_balance") && !ESTIMATE_SHORTCUT_KINDS.has(kind)) {
+        throw new Error(
+          `--include-balance / include_balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
+          + (kind ? ` (got kind "${kind}")` : "")
+          + ". Use `mizzen-cli credits` to check workspace credit balance.",
+        )
+      }
+      const data = await getClient().post<CreditEstimate>("/personas/estimates", body)
+      if (opts.json) return printJsonDocument(data)
+
+      const pairs: Array<[string, string]> = []
+      const keyMap: Array<[keyof CreditEstimate, string]> = [
+        ["kind", "Estimate Kind"],
+        ["min_credits", "Min Credits"],
+        ["max_credits", "Max Credits"],
+        ["record_count", "Records"],
+        ["group_count", "Groups"],
+        ["cached_sample_count", "Cached Samples"],
+        ["transcript_mb", "Transcript (MB)"],
+        ["formula_code", "Formula"],
+        ["available_credits", "Available Credits"],
+        ["sufficient", "Sufficient"],
+        ["billing_channel", "Billing Channel"],
+      ]
+      for (const [field, label] of keyMap) {
+        if (data[field] !== undefined && data[field] !== null) {
+          pairs.push([label, formatSimpleValue(data[field])])
+        }
+      }
+      if (pairs.length > 0) {
+        printKeyValue(pairs)
+      } else {
+        printObjectSummary(data)
+      }
+    }))
 }

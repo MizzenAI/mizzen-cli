@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { ApiError, UpgradeRequiredError, type MizzenClient } from "../../client"
+import { handleError } from "../../errors"
 import { printKeyValue } from "../../output"
-import type {
-  BuildBrief,
-  PersonaTask,
-} from "./types"
+import type { BuildBrief, PersonaTask } from "./types"
 
 export const DEFAULT_POLL_INTERVAL_SECONDS = 2
 export const DEFAULT_WAIT_TIMEOUT_SECONDS = 600
@@ -16,18 +14,24 @@ const TRANSIENT_POLL_STATUSES = new Set([0, 429, 502, 503, 504])
 const DEFAULT_POLL_MAX_RETRIES = 4
 const DEFAULT_POLL_RETRY_BACKOFF_BASE_MS = 1_000
 
-function isTransientPollError(err: unknown): boolean {
+export function personaAction<Args extends unknown[]>(run: (...args: Args) => void | Promise<void>) {
+  return async (...args: Args) => {
+    try {
+      await run(...args)
+    } catch (err) {
+      handleError(err)
+    }
+  }
+}
+
+function isTransientPollError(err: unknown): err is ApiError {
   return err instanceof ApiError && TRANSIENT_POLL_STATUSES.has(err.status)
 }
 
-function formatPollErrorSummary(err: unknown): string {
-  if (err instanceof ApiError) {
-    const detail = err.detail.trim()
-    if (err.status === 0) return detail || "Network error"
-    return detail ? `[${err.status}] ${detail}` : `HTTP ${err.status}`
-  }
-  if (err instanceof Error) return err.message.trim() || err.name
-  return String(err)
+function formatPollErrorSummary(err: ApiError): string {
+  const detail = err.detail.trim()
+  if (err.status === 0) return detail || "Network error"
+  return detail ? `[${err.status}] ${detail}` : `HTTP ${err.status}`
 }
 
 function wrapPollFailure(err: unknown, taskId: string): Error {
@@ -53,28 +57,21 @@ export function normalizeIdList(values?: string | readonly string[]): string[] {
     .filter(Boolean)
 }
 
-export function parsePositiveInt(raw: string, flagName: string): number {
+function parseInteger(raw: string, flagName: string, min: 0 | 1): number {
   const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) {
-    throw new Error(`${flagName} must be a positive integer`)
-  }
   const value = Number(trimmed)
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${flagName} must be a positive integer`)
+  if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(value) || value < min) {
+    throw new Error(`${flagName} must be a ${min === 0 ? "non-negative" : "positive"} integer`)
   }
   return value
 }
 
+export function parsePositiveInt(raw: string, flagName: string): number {
+  return parseInteger(raw, flagName, 1)
+}
+
 export function parseNonNegativeInt(raw: string, flagName: string): number {
-  const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) {
-    throw new Error(`${flagName} must be a non-negative integer`)
-  }
-  const value = Number(trimmed)
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${flagName} must be a non-negative integer`)
-  }
-  return value
+  return parseInteger(raw, flagName, 0)
 }
 
 export function parseIntRange(raw: string, flagName: string, min: number, max: number): number {
@@ -102,34 +99,27 @@ export function parseOptionalBoolean(raw: boolean | string | undefined, flagName
   throw new Error(`${flagName} must be true or false`)
 }
 
+function readInput(value: string | undefined, file: string | undefined, flag: string, readStdin?: () => string) {
+  if (value !== undefined && file !== undefined) throw new Error(`${flag} and --file cannot be used together`)
+  if (file === undefined) return value
+  if (file === "-" && readStdin) return readStdin()
+  return readFileSync(file === "-" ? 0 : file, "utf-8")
+}
+
+export function readTextInput(opts: { content?: string; file?: string }): string | undefined {
+  return readInput(opts.content, opts.file, "--content")
+}
+
 export function readJsonInput(
   opts: { input?: string; file?: string },
   options: { required?: boolean; readStdin?: () => string } = {},
 ): Record<string, unknown> | undefined {
-  if (opts.input !== undefined && opts.file !== undefined) {
-    throw new Error("--input and --file cannot be used together")
-  }
-
-  let raw: string | undefined
-  let sourceLabel = "--input"
-
-  if (opts.input !== undefined) {
-    raw = opts.input
-  } else if (opts.file !== undefined) {
-    if (opts.file === "-") {
-      sourceLabel = "stdin"
-      raw = (options.readStdin ?? (() => readFileSync(0, "utf-8")))()
-    } else {
-      sourceLabel = opts.file
-      raw = readFileSync(opts.file, "utf-8")
-    }
-  } else {
-    if (options.required) {
-      throw new Error("Provide --input '<json>' or --file <path> (use '-' for stdin)")
-    }
+  const raw = readInput(opts.input, opts.file, "--input", options.readStdin)
+  if (raw === undefined) {
+    if (options.required) throw new Error("Provide --input '<json>' or --file <path> (use '-' for stdin)")
     return undefined
   }
-
+  const sourceLabel = opts.file === "-" ? "stdin" : opts.file ?? "--input"
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -145,43 +135,20 @@ export function readJsonInput(
   return parsed as Record<string, unknown>
 }
 
-export function readTextInput(
-  opts: { content?: string; file?: string },
-  options: { readStdin?: () => string } = {},
-): string | undefined {
-  if (opts.content !== undefined && opts.file !== undefined) {
-    throw new Error("--content and --file cannot be used together")
-  }
-  if (opts.content !== undefined) return opts.content
-  if (opts.file !== undefined) {
-    if (opts.file === "-") {
-      return (options.readStdin ?? (() => readFileSync(0, "utf-8")))()
-    }
-    return readFileSync(opts.file, "utf-8")
-  }
-  return undefined
+function explicitId(value: string, flag: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) throw new Error(`${flag} must not be empty`)
+  return trimmed
 }
 
 export function resolveIdempotencyKey(explicit?: string, body?: Record<string, unknown>): string {
-  if (explicit !== undefined) {
-    const trimmed = explicit.trim()
-    if (!trimmed) throw new Error("--idempotency-key must not be empty")
-    return trimmed
-  }
-  const existing = body?.["idempotency_key"]
-  if (typeof existing === "string" && existing.trim()) {
-    return existing
-  }
-  return randomUUID()
+  if (explicit !== undefined) return explicitId(explicit, "--idempotency-key")
+  const existing = body?.idempotency_key
+  return typeof existing === "string" && existing.trim() ? existing : randomUUID()
 }
 
 export function resolveRequestId(explicit?: string): string {
-  if (explicit !== undefined) {
-    const trimmed = explicit.trim()
-    if (!trimmed) throw new Error("--request-id must not be empty")
-    return trimmed
-  }
-  return randomUUID()
+  return explicit === undefined ? randomUUID() : explicitId(explicit, "--request-id")
 }
 
 export function buildBriefObject(
@@ -189,9 +156,7 @@ export function buildBriefObject(
   opts: { purpose?: string; focus?: string },
 ): BuildBrief | undefined {
   if (opts.purpose === undefined && opts.focus === undefined) return undefined
-  const base = existing && typeof existing === "object" && !Array.isArray(existing)
-    ? existing as Record<string, unknown>
-    : {}
+  const base = asRecord(existing)
   const purpose = opts.purpose ?? (typeof base["purpose"] === "string" ? base["purpose"] : "")
   const focus = opts.focus ?? (typeof base["focus"] === "string" ? base["focus"] : "")
   return { purpose, focus }
@@ -230,16 +195,8 @@ export function formatTaskError(err: unknown): string | undefined {
   if (typeof err === "object" && !Array.isArray(err)) {
     const obj = err as Record<string, unknown>
     if (Object.keys(obj).length === 0) return undefined
-    const code = typeof obj["code"] === "string"
-      ? obj["code"]
-      : typeof obj["error_code"] === "string"
-        ? obj["error_code"]
-        : undefined
-    const msg = typeof obj["message"] === "string"
-      ? obj["message"]
-      : typeof obj["detail"] === "string"
-        ? obj["detail"]
-        : undefined
+    const code = [obj.code, obj.error_code].find(value => typeof value === "string")
+    const msg = [obj.message, obj.detail].find(value => typeof value === "string")
     if (code || msg) return [code, msg].filter(Boolean).join(": ")
   }
   if (Array.isArray(err) && err.length === 0) return undefined

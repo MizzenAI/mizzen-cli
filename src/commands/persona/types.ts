@@ -14,19 +14,15 @@ export interface PersonaListResponse {
   total?: number | null
 }
 
-export interface PersonaCatalogItem {
-  id: string
-  readable_id?: number | null
-  name: string
-  status: string
-  current_version_id?: string | null
+export interface PersonaCatalogItem extends Pick<PersonaSummary,
+  "id" | "readable_id" | "name" | "status" | "current_version_id" | "stale_since"
+> {
   version_no?: number | null
   last_used_at?: string | null
   intro?: string | null
   avatar_url?: string | null
   demo_persona_id?: string | null
   stale?: boolean | null
-  stale_since?: string | null
   member_count?: number | null
   sample_count?: number | null
   updated_at?: string | null
@@ -293,11 +289,7 @@ export interface ChatTurn {
   follow_ups?: string[]
 }
 
-export interface AnswerLink {
-  link_id: string
-  kind: "distribution" | "evidence" | "members"
-  anchor?: string | null
-  stance_counts?: Record<string, number> | null
+export interface AnswerLink extends LinkRef {
   payload: Record<string, unknown>
 }
 

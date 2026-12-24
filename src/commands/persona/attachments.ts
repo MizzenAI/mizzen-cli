@@ -28,24 +28,16 @@ export const PERSONA_ATTACHMENT_MEDIA_TYPES: Record<string, string> = {
 
 function formatNetworkErrorMessage(err: unknown): string {
   if (!(err instanceof Error)) return String(err)
-  const cause = (err as Error & { cause?: unknown }).cause
-  if (cause instanceof Error) {
-    const code = (cause as Error & { code?: unknown }).code
-    const parts = [
-      typeof code === "string" && code ? code : undefined,
-      cause.message && cause.message !== err.message ? cause.message : undefined,
-    ].filter(Boolean)
-    if (parts.length > 0) return `${err.message} (${parts.join(": ")})`
-  } else if (cause && typeof cause === "object") {
-    const rec = cause as Record<string, unknown>
-    const code = typeof rec["code"] === "string" ? rec["code"] : undefined
-    const msg = typeof rec["message"] === "string" ? rec["message"] : undefined
-    const parts = [code, msg].filter(Boolean)
-    if (parts.length > 0) return `${err.message} (${parts.join(": ")})`
-  } else if (typeof cause === "string" && cause) {
-    return `${err.message} (${cause})`
-  }
-  return err.message
+  const { cause } = err
+  if (typeof cause === "string" && cause) return `${err.message} (${cause})`
+  if (!cause || typeof cause !== "object") return err.message
+
+  const { code, message } = cause as { code?: unknown; message?: unknown }
+  const parts: string[] = []
+  if (typeof code === "string" && code) parts.push(code)
+  const repeated = cause instanceof Error && message === err.message
+  if (typeof message === "string" && message && !repeated) parts.push(message)
+  return parts.length ? `${err.message} (${parts.join(": ")})` : err.message
 }
 
 // WebM is EBML. Follow Segment → Tracks → TrackEntry → TrackType only,

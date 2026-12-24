@@ -1,9 +1,9 @@
 import { Command } from "commander"
 import { getClient, type QueryParams } from "../../client"
-import { handleError } from "../../errors"
 import { colorStatus } from "../../format"
 import { printData, printJsonDocument, printKeyValue } from "../../output"
 import {
+  personaAction,
   buildBriefObject,
   normalizeIdList,
   parseIntRange,
@@ -142,7 +142,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
     .option("--input <json>", "Full BuildRequest JSON string")
     .option("--file <path>", "Path to BuildRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .action(async (opts: TaskOptions & {
+    .action(personaAction(async (opts: TaskOptions & {
       name?: string
       sampleIds?: string[]
       purpose?: string
@@ -151,24 +151,20 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
       file?: string
       idempotencyKey?: string
     }) => {
-      try {
-        const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
-        if (opts.name !== undefined) body["name"] = opts.name
-        const sampleIds = normalizeIdList(opts.sampleIds)
-        if (sampleIds.length > 0) body["sample_ids"] = sampleIds
-        const brief = buildBriefObject(body["brief"], opts)
-        if (brief) body["brief"] = brief
-        body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
+      const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
+      if (opts.name !== undefined) body["name"] = opts.name
+      const sampleIds = normalizeIdList(opts.sampleIds)
+      if (sampleIds.length > 0) body["sample_ids"] = sampleIds
+      const brief = buildBriefObject(body["brief"], opts)
+      if (brief) body["brief"] = brief
+      body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
 
-        if (typeof body["name"] !== "string" || !body["name"].trim()) {
-          throw new Error("--name (or name in --input/--file) is required")
-        }
-        validateSource(body, "build")
-        await submitPersonaTask("/personas/builds", body, opts, "Persona build")
-      } catch (err) {
-        handleError(err)
+      if (typeof body["name"] !== "string" || !body["name"].trim()) {
+        throw new Error("--name (or name in --input/--file) is required")
       }
-    })
+      validateSource(body, "build")
+      await submitPersonaTask("/personas/builds", body, opts, "Persona build")
+    }))
 
   // ── persona update ───────────────────────────────────────
 
@@ -185,7 +181,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
     .option("--input <json>", "Preview request JSON string")
     .option("--file <path>", "Path to preview request JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
-    .action(async (personaId: string, opts: {
+    .action(personaAction(async (personaId: string, opts: {
       include?: string[]
       exclude?: string[]
       includeSources?: boolean
@@ -193,38 +189,31 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
       file?: string
       json?: boolean
     }) => {
-      try {
-        const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
-        const include = normalizeIdList(opts.include)
-        const exclude = normalizeIdList(opts.exclude)
-        if (include.length > 0) body["include"] = include
-        if (exclude.length > 0) body["exclude"] = exclude
+      const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
+      const include = normalizeIdList(opts.include)
+      const exclude = normalizeIdList(opts.exclude)
+      if (include.length > 0) body["include"] = include
+      if (exclude.length > 0) body["exclude"] = exclude
 
-        const params: QueryParams = {}
-        if (opts.includeSources) params["include_sources"] = true
+      const params: QueryParams = {}
+      if (opts.includeSources) params["include_sources"] = true
 
-        const data = await getClient().post<UpdatePreviewResponse>(
-          `/personas/${encodeURIComponent(personaId)}/updates/preview`,
-          body,
-          { params },
-        )
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+      const data = await getClient().post<UpdatePreviewResponse>(
+        `/personas/${encodeURIComponent(personaId)}/updates/preview`,
+        body,
+        { params },
+      )
+      if (opts.json) return printJsonDocument(data)
 
-        const pairs: Array<[string, string]> = [["Base Version", data.base_version_id]]
-        if (data.snapshot_id) pairs.push(["Snapshot ID", data.snapshot_id])
-        printKeyValue([...pairs,
-          ["Final Samples", String(data.total_sample_count ?? data.sample_ids.length)],
-          ["Added", String(data.added_ids.length)],
-          ["Removed", String(data.removed_ids.length)],
-          ["Manual", String(data.manual_ids.length)],
-        ])
-      } catch (err) {
-        handleError(err)
-      }
-    })
+      const pairs: Array<[string, string]> = [["Base Version", data.base_version_id]]
+      if (data.snapshot_id) pairs.push(["Snapshot ID", data.snapshot_id])
+      printKeyValue([...pairs,
+        ["Final Samples", String(data.total_sample_count ?? data.sample_ids.length)],
+        ["Added", String(data.added_ids.length)],
+        ["Removed", String(data.removed_ids.length)],
+        ["Manual", String(data.manual_ids.length)],
+      ])
+    }))
 
   taskCommand(update, "run <persona-id>")
     .description("Run a persona update task (async)")
@@ -235,7 +224,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
     .option("--input <json>", "Full UpdateRequest JSON string")
     .option("--file <path>", "Path to UpdateRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .action(async (personaId: string, opts: TaskOptions & {
+    .action(personaAction(async (personaId: string, opts: TaskOptions & {
       baseVersion?: string
       sampleIds?: string[]
       purpose?: string
@@ -244,24 +233,20 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
       file?: string
       idempotencyKey?: string
     }) => {
-      try {
-        const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
-        if (opts.baseVersion !== undefined) body["base_version_id"] = opts.baseVersion
-        const sampleIds = normalizeIdList(opts.sampleIds)
-        if (sampleIds.length > 0) body["sample_ids"] = sampleIds
-        const brief = buildBriefObject(body["brief"], opts)
-        if (brief) body["brief"] = brief
-        body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
+      const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
+      if (opts.baseVersion !== undefined) body["base_version_id"] = opts.baseVersion
+      const sampleIds = normalizeIdList(opts.sampleIds)
+      if (sampleIds.length > 0) body["sample_ids"] = sampleIds
+      const brief = buildBriefObject(body["brief"], opts)
+      if (brief) body["brief"] = brief
+      body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
 
-        if (typeof body["base_version_id"] !== "string" || !body["base_version_id"].trim()) {
-          throw new Error("--base-version (or base_version_id in --input/--file) is required")
-        }
-        validateSource(body, "update")
-        await submitPersonaTask(`/personas/${encodeURIComponent(personaId)}/updates`, body, opts, "Persona update")
-      } catch (err) {
-        handleError(err)
+      if (typeof body["base_version_id"] !== "string" || !body["base_version_id"].trim()) {
+        throw new Error("--base-version (or base_version_id in --input/--file) is required")
       }
-    })
+      validateSource(body, "update")
+      await submitPersonaTask(`/personas/${encodeURIComponent(personaId)}/updates`, body, opts, "Persona update")
+    }))
 
   // ── persona grouping ─────────────────────────────────────
 
@@ -272,72 +257,57 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
   groupingOptions(grouping.command("explore"))
     .description("Explore archetype clusters synchronously (180s timeout)")
     .option("--json", "Output raw JSON")
-    .action(async (opts: GroupingOptions & { json?: boolean }) => {
-      try {
-        const data = await getClient().post<ExploreResult>("/personas/grouping/explore", groupingBody(opts), {
-          timeoutMs: GROUPING_EXPLORE_TIMEOUT_MS,
-        })
-        if (opts.json) return printJsonDocument(data)
-        const pairs: Array<[string, string]> = [
-          ["Status", colorStatus(data.status)],
-          ["Total Samples", String(data.total_samples)],
-          ["Sampled", String(data.sampled_count)],
-          ["Est. Outliers", String(data.estimated_outlier_count)],
-        ]
-        if (data.dimensions_used.length) pairs.push(["Dimensions", data.dimensions_used.join(", ")])
-        if (data.rationale) pairs.push(["Rationale", truncate(data.rationale, 120)])
-        printKeyValue(pairs)
-        if (data.archetypes.length) {
-          printData(["ID", "Name", "Est. Count", "Summary"], data.archetypes.map(a => [
-            a.archetype_id, truncate(a.name, 32), String(a.estimated_total_count), truncate(a.summary, 68),
-          ]))
-        }
-      } catch (err) {
-        handleError(err)
+    .action(personaAction(async (opts: GroupingOptions & { json?: boolean }) => {
+      const data = await getClient().post<ExploreResult>("/personas/grouping/explore", groupingBody(opts), {
+        timeoutMs: GROUPING_EXPLORE_TIMEOUT_MS,
+      })
+      if (opts.json) return printJsonDocument(data)
+      const pairs: Array<[string, string]> = [
+        ["Status", colorStatus(data.status)],
+        ["Total Samples", String(data.total_samples)],
+        ["Sampled", String(data.sampled_count)],
+        ["Est. Outliers", String(data.estimated_outlier_count)],
+      ]
+      if (data.dimensions_used.length) pairs.push(["Dimensions", data.dimensions_used.join(", ")])
+      if (data.rationale) pairs.push(["Rationale", truncate(data.rationale, 120)])
+      printKeyValue(pairs)
+      if (data.archetypes.length) {
+        printData(["ID", "Name", "Est. Count", "Summary"], data.archetypes.map(a => [
+          a.archetype_id, truncate(a.name, 32), String(a.estimated_total_count), truncate(a.summary, 68),
+        ]))
       }
-    })
+    }))
 
   groupingOptions(taskCommand(grouping, "start", "Wait for grouping and fetch the proposal"))
     .description("Start grouping. A snapshot_id enables automatic exploration")
     .option("--auto-explore", "Automatically explore archetypes before grouping")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .action(async (opts: GroupingOptions & TaskOptions & { autoExplore?: boolean; idempotencyKey?: string }) => {
-      try {
-        const body = groupingBody(opts)
-        if (opts.autoExplore) body.auto_explore = true
-        body.idempotency_key = resolveIdempotencyKey(opts.idempotencyKey, body)
-        if (body.snapshot_id != null && body.confirmed_archetypes != null) {
-          throw new Error("snapshot_id cannot be used with confirmed_archetypes")
-        }
-        const confirmed = Array.isArray(body.confirmed_archetypes) && body.confirmed_archetypes.length
-        const request = typeof body.request === "string" && body.request.trim()
-        if (!body.snapshot_id && !confirmed && body.auto_explore !== true && !request) {
-          throw new Error("Provide --request, --auto-explore, snapshot_id or confirmed_archetypes")
-        }
-        await submitPersonaTask("/personas/grouping", body, opts, "Grouping task", {
-          command: "grouping", render: printGroupingDetail,
-        })
-      } catch (err) {
-        handleError(err)
+    .action(personaAction(async (opts: GroupingOptions & TaskOptions & { autoExplore?: boolean; idempotencyKey?: string }) => {
+      const body = groupingBody(opts)
+      if (opts.autoExplore) body.auto_explore = true
+      body.idempotency_key = resolveIdempotencyKey(opts.idempotencyKey, body)
+      if (body.snapshot_id != null && body.confirmed_archetypes != null) {
+        throw new Error("snapshot_id cannot be used with confirmed_archetypes")
       }
-    })
+      const confirmed = Array.isArray(body.confirmed_archetypes) && body.confirmed_archetypes.length
+      const request = typeof body.request === "string" && body.request.trim()
+      if (!body.snapshot_id && !confirmed && body.auto_explore !== true && !request) {
+        throw new Error("Provide --request, --auto-explore, snapshot_id or confirmed_archetypes")
+      }
+      await submitPersonaTask("/personas/grouping", body, opts, "Grouping task", {
+        command: "grouping", render: printGroupingDetail,
+      })
+    }))
 
   grouping
     .command("get <task-id>")
     .description("Get grouping task status and proposed groups")
     .option("--json", "Output raw JSON")
-    .action(async (taskId: string, opts: { json?: boolean }) => {
-      try {
-        const data = await getClient().get<GroupingDetail>(`/personas/grouping/${encodeURIComponent(taskId)}`)
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
-        printGroupingDetail(data)
-      } catch (err) {
-        handleError(err)
-      }
-    })
+    .action(personaAction(async (taskId: string, opts: { json?: boolean }) => {
+      const data = await getClient().get<GroupingDetail>(`/personas/grouping/${encodeURIComponent(taskId)}`)
+      if (opts.json) return printJsonDocument(data)
+      printGroupingDetail(data)
+    }))
 
   taskCommand(grouping, "confirm <task-id>", "Wait for the batch build task")
     .description("Confirm a grouping proposal and trigger batch persona build (async)")
@@ -348,15 +318,11 @@ Use grouping get <task-id> --json first. Replace placeholders with the full 64-c
 V1: {"proposal_id":"<hash>","groups":[{"group_id":"G01","name":"A","member_ids":["<uuid>"]}],"unassigned_ids":[]}
 S9: {"proposal_version":2,"proposal_id":"<hash>","candidate_k":2}
 Use the materialized recommended_k for S9. Requires a V2-capable Open API.`)
-    .action(async (taskId: string, opts: TaskOptions & {
+    .action(personaAction(async (taskId: string, opts: TaskOptions & {
       input?: string
       file?: string
     }) => {
-      try {
-        const body = readJsonInput(opts, { required: true })!
-        await submitPersonaTask(`/personas/grouping/${encodeURIComponent(taskId)}/confirm`, body, opts, "Grouping build")
-      } catch (err) {
-        handleError(err)
-      }
-    })
+      const body = readJsonInput(opts, { required: true })!
+      await submitPersonaTask(`/personas/grouping/${encodeURIComponent(taskId)}/confirm`, body, opts, "Grouping build")
+    }))
 }
