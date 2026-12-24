@@ -2,7 +2,9 @@ name: Release
 
 # Publishes @mizzenai/cli to npm whenever main carries a package.json version
 # that is not on npm yet, then tags that commit as v<version>.
-# Release = merge a PR that bumps "version". Re-run via workflow_dispatch if needed.
+# Release = merge a PR that bumps "version". Each side effect is idempotent:
+# publish is skipped if the version is on npm, tagging is skipped if the tag exists,
+# so a failed run can simply be re-run via workflow_dispatch.
 # Auth uses npm Trusted Publishing (GitHub OIDC): no npm token is stored.
 # The npm package must list MizzenAI/mizzen-cli + release.yml as its trusted publisher.
 
@@ -38,25 +40,32 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Decide whether this version needs publishing
+      - name: Decide what this version still needs (publish and/or tag)
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           if npm view "${name}@${version}" version >/dev/null 2>&1; then
-            echo "${name}@${version} is already on npm; nothing to publish."
+            echo "${name}@${version} is already on npm; skipping publish."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${version}" >/dev/null 2>&1; then
+            echo "tag=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=true" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.version.outputs.publish == 'true'
 
-      - name: Ensure npm supports trusted publishing (>= 11.5.1)
+      - name: Pin npm (trusted publishing needs >= 11.5.1)
         if: steps.version.outputs.publish == 'true'
-        run: npm install -g npm@^11.5.1 && npm -v
+        run: npm install -g npm@11.21.3 && npm -v
 
       - name: Install dependencies
         if: steps.version.outputs.publish == 'true'
@@ -80,8 +89,10 @@ jobs:
         if: steps.version.outputs.publish == 'true'
         run: npm publish
 
+      # Separate from publish so a re-run (workflow_dispatch) can still create a
+      # missing tag after an earlier run published but failed to tag.
       - name: Tag release commit
-        if: steps.version.outputs.publish == 'true'
+        if: steps.version.outputs.tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.version.outputs.version }}
