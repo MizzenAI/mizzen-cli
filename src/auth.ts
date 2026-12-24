@@ -40,13 +40,16 @@ export function loadApiKey(): string | null {
     return null
   }
 
+  let parsed: Partial<Credentials>
   try {
-    const raw = readFileSync(filePath, "utf-8")
-    const parsed = JSON.parse(raw) as Credentials
-    return parsed.api_key ?? null
-  } catch {
-    return null
+    parsed = JSON.parse(readFileSync(filePath, "utf-8")) as Partial<Credentials>
+  } catch (err) {
+    throw new Error(`Invalid ${filePath}: ${err instanceof Error ? err.message : String(err)}. Run: mizzen-cli auth set-key <your-api-key>`)
   }
+  if (typeof parsed.api_key !== "string" || !parsed.api_key) {
+    throw new Error(`Invalid ${filePath}: missing api_key. Run: mizzen-cli auth set-key <your-api-key>`)
+  }
+  return parsed.api_key
 }
 
 export function clearApiKey(): void {
@@ -54,10 +57,6 @@ export function clearApiKey(): void {
   if (existsSync(filePath)) {
     unlinkSync(filePath)
   }
-}
-
-export function isConfigured(): boolean {
-  return loadApiKey() !== null
 }
 
 export function maskApiKey(key: string): string {

@@ -2,7 +2,7 @@ import { Command } from "commander"
 import { randomUUID } from "node:crypto"
 import { getClient } from "../client"
 import { success, printJsonDocument, printData } from "../output"
-import { handleError } from "../errors"
+import { parseJsonObject } from "../json"
 import { uploadMediaFiles } from "./media"
 import type { OutlineItem, OutlineResponse, StudyGuideOption, StudyGuideOptionValue } from "../types/api"
 
@@ -30,32 +30,8 @@ async function attachAfterSave(slug: string, questionId: string, files: string[]
   }
 }
 
-/**
- * Parse options string with +/- prefix for approve/reject status.
- * "+全职" → { text: "全职", status: "approve" }
- * "-学生" → { text: "学生", status: "reject" }
- * "其他"  → { text: "其他" }
- */
-function parsePayload(raw: string): Record<string, unknown> {
-  try {
-    return JSON.parse(raw) as Record<string, unknown>
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`Invalid --payload JSON: ${msg}`)
-  }
-}
-
 export function parseLogic(raw: string): Record<string, unknown> {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (err) {
-    throw new Error(`Invalid --logic JSON: ${err instanceof Error ? err.message : String(err)}`)
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("--logic must be a JSON object like {\"executionMode\":\"hard\",\"showIf\":[...]}")
-  }
-  return parsed as Record<string, unknown>
+  return parseJsonObject(raw, "--logic")
 }
 
 export function parsePlannedMinutes(raw: string): number {
@@ -88,6 +64,12 @@ export function mergeScaleValueLabels(
   return Object.keys(kept).length > 0 ? { ...next, valueLabels: kept } : next
 }
 
+/**
+ * Parse options string with +/- prefix for approve/reject status.
+ * "+全职" → { text: "全职", status: "approve" }
+ * "-学生" → { text: "学生", status: "reject" }
+ * "其他"  → { text: "其他" }
+ */
 export function parseOptions(raw: string): Array<{ id: string; text: string; status?: string }> {
   return raw.split(",").map((o) => {
     const trimmed = o.trim()
@@ -307,50 +289,46 @@ export function registerOutlineCommand(program: Command): void {
     .description("Show study guide outline")
     .option("--json", "Output the complete study guide as JSON")
     .action(async (slug: string, opts: { json?: boolean }) => {
-      try {
-        const client = getClient()
-        const data = await client.get<OutlineResponse>(`/interviews/${slug}/outline`)
+      const client = getClient()
+      const data = await client.get<OutlineResponse>(`/interviews/${slug}/outline`)
 
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+      if (opts.json) {
+        printJsonDocument(data)
+        return
+      }
 
-        const rows: string[][] = []
-        for (const section of data.outline) {
+      const rows: string[][] = []
+      for (const section of data.outline) {
+        rows.push([
+          section.readableId ?? "-",
+          `[${section.sectionType}] ${section.sectionTitle}`,
+          "",
+          "",
+        ])
+        for (const item of section.items) {
           rows.push([
-            section.readableId ?? "-",
-            `[${section.sectionType}] ${section.sectionTitle}`,
             "",
-            "",
+            item.id ?? "-",
+            item.questionType ?? item.itemType,
+            item.text,
           ])
-          for (const item of section.items) {
+          for (const option of item.options ?? []) {
+            const value = optionValue(option)
             rows.push([
               "",
-              item.id ?? "-",
-              item.questionType ?? item.itemType,
-              item.text,
+              value?.id ?? "-",
+              value?.status ? `option:${value.status}` : "option",
+              typeof option === "string" ? option : option.text,
             ])
-            for (const option of item.options ?? []) {
-              const value = optionValue(option)
-              rows.push([
-                "",
-                value?.id ?? "-",
-                value?.status ? `option:${value.status}` : "option",
-                typeof option === "string" ? option : option.text,
-              ])
-            }
           }
         }
-
-        printData(
-          ["Section", "ID", "Type", "Text"],
-          rows,
-          data,
-        )
-      } catch (err) {
-        handleError(err)
       }
+
+      printData(
+        ["Section", "ID", "Type", "Text"],
+        rows,
+        data,
+      )
     })
 
   // ── outline section ──────────────────────────────────────
@@ -371,23 +349,19 @@ export function registerOutlineCommand(program: Command): void {
     .action(async (slug: string, opts: {
       title: string; type: string; description?: string; instruction?: string; plannedMinutes?: string; after?: string
     }) => {
-      try {
-        const client = getClient()
-        const body: Record<string, unknown> = {
-          title: opts.title,
-          sectionType: opts.type,
-        }
-        if (opts.description) body["description"] = opts.description
-        if (opts.instruction) body["sectionInstruction"] = opts.instruction
-        if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
-        if (opts.after) body["after"] = opts.after
-
-        const data = await client.post(`/interviews/${slug}/sections`, body)
-        success("Section added")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
+      const client = getClient()
+      const body: Record<string, unknown> = {
+        title: opts.title,
+        sectionType: opts.type,
       }
+      if (opts.description) body["description"] = opts.description
+      if (opts.instruction) body["sectionInstruction"] = opts.instruction
+      if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
+      if (opts.after) body["after"] = opts.after
+
+      const data = await client.post(`/interviews/${slug}/sections`, body)
+      success("Section added")
+      printJsonDocument(data)
     })
 
   section
@@ -404,42 +378,34 @@ export function registerOutlineCommand(program: Command): void {
       title?: string; type?: string; description?: string; instruction?: string; clearInstruction?: boolean;
       plannedMinutes?: string; clearPlannedMinutes?: boolean
     }) => {
-      try {
-        const client = getClient()
-        const body: Record<string, unknown> = {}
-        if (opts.title) body["title"] = opts.title
-        if (opts.type) body["sectionType"] = opts.type
-        if (opts.description) body["description"] = opts.description
-        if (opts.instruction && opts.clearInstruction) {
-          throw new Error("--instruction and --clear-instruction cannot be used together")
-        }
-        if (opts.instruction) body["sectionInstruction"] = opts.instruction
-        if (opts.clearInstruction) body["sectionInstruction"] = null
-        if (opts.plannedMinutes !== undefined && opts.clearPlannedMinutes) {
-          throw new Error("--planned-minutes and --clear-planned-minutes cannot be used together")
-        }
-        if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
-        if (opts.clearPlannedMinutes) body["plannedMinutes"] = null
-
-        const data = await client.patch(`/interviews/${slug}/sections/${sectionId}`, body)
-        success("Section updated")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
+      const client = getClient()
+      const body: Record<string, unknown> = {}
+      if (opts.title) body["title"] = opts.title
+      if (opts.type) body["sectionType"] = opts.type
+      if (opts.description) body["description"] = opts.description
+      if (opts.instruction && opts.clearInstruction) {
+        throw new Error("--instruction and --clear-instruction cannot be used together")
       }
+      if (opts.instruction) body["sectionInstruction"] = opts.instruction
+      if (opts.clearInstruction) body["sectionInstruction"] = null
+      if (opts.plannedMinutes !== undefined && opts.clearPlannedMinutes) {
+        throw new Error("--planned-minutes and --clear-planned-minutes cannot be used together")
+      }
+      if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
+      if (opts.clearPlannedMinutes) body["plannedMinutes"] = null
+
+      const data = await client.patch(`/interviews/${slug}/sections/${sectionId}`, body)
+      success("Section updated")
+      printJsonDocument(data)
     })
 
   section
     .command("delete <slug> <section-id>")
     .description("Delete a section and all its questions")
     .action(async (slug: string, sectionId: string) => {
-      try {
-        const client = getClient()
-        await client.delete(`/interviews/${slug}/sections/${sectionId}`)
-        success("Section deleted")
-      } catch (err) {
-        handleError(err)
-      }
+      const client = getClient()
+      await client.delete(`/interviews/${slug}/sections/${sectionId}`)
+      success("Section deleted")
     })
 
   section
@@ -447,14 +413,10 @@ export function registerOutlineCommand(program: Command): void {
     .description("Reorder sections by UUID list")
     .argument("<uuids...>", "Ordered section UUIDs")
     .action(async (slug: string, uuids: string[]) => {
-      try {
-        const client = getClient()
-        const data = await client.put(`/interviews/${slug}/sections/reorder`, { order: uuids })
-        success("Sections reordered")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
-      }
+      const client = getClient()
+      const data = await client.put(`/interviews/${slug}/sections/reorder`, { order: uuids })
+      success("Sections reordered")
+      printJsonDocument(data)
     })
 
   // ── outline question ─────────────────────────────────────
@@ -493,46 +455,42 @@ export function registerOutlineCommand(program: Command): void {
       allowText?: boolean; allowMedia?: boolean; maxFiles?: string; acceptedTypes?: string;
       instructions?: string; logic?: string; attach?: string[]; after?: string; payload?: string
     }) => {
-      try {
-        const client = getClient()
-        let body: Record<string, unknown>
+      const client = getClient()
+      let body: Record<string, unknown>
 
-        if (opts.payload) {
-          body = parsePayload(opts.payload)
-        } else {
-          if (!opts.text) throw new Error("--text is required unless --payload is used")
-          body = {
-            text: opts.text,
-            ...buildQuestionDiscriminants(opts.type),
-          }
-          if (opts.followUp) body["followUp"] = opts.followUp
-          if (opts.timeBudget !== undefined) body["timeBudget"] = opts.timeBudget
-          if (opts.options) body["options"] = parseOptions(opts.options)
-          if (opts.multiSelect) body["multiSelect"] = true
-          if (opts.type === "scale") body["scaleConfig"] = buildScaleConfig(opts, true)
-          const submissionConfig = buildSubmissionConfig(opts.type, opts)
-          if (submissionConfig) body["submissionConfig"] = submissionConfig
-          if (opts.instructions) body["addInstructions"] = opts.instructions
-          if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
-          if (opts.after) body["after"] = opts.after
+      if (opts.payload) {
+        body = parseJsonObject(opts.payload, "--payload")
+      } else {
+        if (!opts.text) throw new Error("--text is required unless --payload is used")
+        body = {
+          text: opts.text,
+          ...buildQuestionDiscriminants(opts.type),
         }
-
-        assertFollowUpSupported(body)
-
-        let data = await client.post<{ question?: { id: string } }>(
-          `/interviews/${slug}/sections/${sectionId}/questions`,
-          withStableOptionIds(body),
-        )
-        if (opts.attach?.length) {
-          const questionId = data.question?.id
-          if (!questionId) throw new Error("Question was created but the response has no question id; attach files with question update")
-          data = (await attachAfterSave(slug, questionId, opts.attach)) as typeof data
-        }
-        success("Question added")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
+        if (opts.followUp) body["followUp"] = opts.followUp
+        if (opts.timeBudget !== undefined) body["timeBudget"] = opts.timeBudget
+        if (opts.options) body["options"] = parseOptions(opts.options)
+        if (opts.multiSelect) body["multiSelect"] = true
+        if (opts.type === "scale") body["scaleConfig"] = buildScaleConfig(opts, true)
+        const submissionConfig = buildSubmissionConfig(opts.type, opts)
+        if (submissionConfig) body["submissionConfig"] = submissionConfig
+        if (opts.instructions) body["addInstructions"] = opts.instructions
+        if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
+        if (opts.after) body["after"] = opts.after
       }
+
+      assertFollowUpSupported(body)
+
+      let data = await client.post<{ question?: { id: string } }>(
+        `/interviews/${slug}/sections/${sectionId}/questions`,
+        withStableOptionIds(body),
+      )
+      if (opts.attach?.length) {
+        const questionId = data.question?.id
+        if (!questionId) throw new Error("Question was created but the response has no question id; attach files with question update")
+        data = (await attachAfterSave(slug, questionId, opts.attach)) as typeof data
+      }
+      success("Question added")
+      printJsonDocument(data)
     })
 
   question
@@ -559,82 +517,71 @@ export function registerOutlineCommand(program: Command): void {
       multiSelect?: boolean; minLabel?: string; maxLabel?: string; minValue?: string; maxValue?: string;
       instructions?: string; logic?: string; clearLogic?: boolean; attach?: string[]; payload?: string
     }) => {
-      try {
-        const client = getClient()
-        let body: Record<string, unknown>
+      const client = getClient()
+      let body: Record<string, unknown>
 
-        if (opts.payload) {
-          body = parsePayload(opts.payload)
-        } else {
-          body = {}
-          if (opts.text) body["text"] = opts.text
-          if (opts.type) {
-            if (opts.type === "submission") {
-              throw new Error("Changing to submission requires --payload with a complete submissionConfig")
-            }
-            Object.assign(body, buildQuestionDiscriminants(opts.type))
+      if (opts.payload) {
+        body = parseJsonObject(opts.payload, "--payload")
+      } else {
+        body = {}
+        if (opts.text) body["text"] = opts.text
+        if (opts.type) {
+          if (opts.type === "submission") {
+            throw new Error("Changing to submission requires --payload with a complete submissionConfig")
           }
-          if (opts.followUp) body["followUp"] = opts.followUp
-          if (opts.timeBudget !== undefined) body["timeBudget"] = opts.timeBudget
-          if (opts.options) body["options"] = parseOptions(opts.options)
-          if (opts.multiSelect !== undefined) body["multiSelect"] = opts.multiSelect
-          const scaleConfig = buildScaleConfig(opts)
-          if (scaleConfig) body["scaleConfig"] = scaleConfig
-          if (opts.instructions) body["addInstructions"] = opts.instructions
-          if (opts.logic && opts.clearLogic) throw new Error("--logic and --clear-logic cannot be used together")
-          if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
-          if (opts.clearLogic) body["conditionalLogic"] = null
+          Object.assign(body, buildQuestionDiscriminants(opts.type))
         }
-
-        const needsFollowUpCheck = Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")
-        const needsScaleMerge = !opts.payload && body["scaleConfig"] !== undefined
-        const needsCurrent = needsFollowUpCheck || needsScaleMerge
-        const current = needsCurrent
-          ? findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
-          : undefined
-
-        // Validate everything before uploading, so a rejected update leaves no orphan files.
-        if (needsFollowUpCheck) {
-          const currentQuestionType = typeof body["questionType"] === "string"
-            ? body["questionType"]
-            : resolveQuestionType(current!)
-          assertFollowUpSupported(body, currentQuestionType)
-        }
-        if (needsScaleMerge) {
-          body["scaleConfig"] = mergeScaleValueLabels(
-            body["scaleConfig"] as Record<string, unknown>,
-            current!.scaleConfig,
-          )
-        }
-        let data: unknown
-        if (Object.keys(body).length > 0) {
-          data = await client.patch(
-            `/interviews/${slug}/questions/${questionId}`,
-            withStableOptionIds(body),
-          )
-        }
-        if (opts.attach?.length) {
-          data = await attachAfterSave(slug, questionId, opts.attach)
-        }
-        if (data === undefined) throw new Error("Nothing to update")
-        success("Question updated")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
+        if (opts.followUp) body["followUp"] = opts.followUp
+        if (opts.timeBudget !== undefined) body["timeBudget"] = opts.timeBudget
+        if (opts.options) body["options"] = parseOptions(opts.options)
+        if (opts.multiSelect !== undefined) body["multiSelect"] = opts.multiSelect
+        const scaleConfig = buildScaleConfig(opts)
+        if (scaleConfig) body["scaleConfig"] = scaleConfig
+        if (opts.instructions) body["addInstructions"] = opts.instructions
+        if (opts.logic && opts.clearLogic) throw new Error("--logic and --clear-logic cannot be used together")
+        if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
+        if (opts.clearLogic) body["conditionalLogic"] = null
       }
+
+      const needsFollowUpCheck = Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")
+      const needsScaleMerge = !opts.payload && body["scaleConfig"] !== undefined
+      const needsCurrent = needsFollowUpCheck || needsScaleMerge
+      const current = needsCurrent
+        ? findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
+        : undefined
+
+      // Validate everything before uploading, so a rejected update leaves no orphan files.
+      if (needsFollowUpCheck) {
+        assertFollowUpSupported(body, resolveQuestionType(current!))
+      }
+      if (needsScaleMerge) {
+        body["scaleConfig"] = mergeScaleValueLabels(
+          body["scaleConfig"] as Record<string, unknown>,
+          current!.scaleConfig,
+        )
+      }
+      let data: unknown
+      if (Object.keys(body).length > 0) {
+        data = await client.patch(
+          `/interviews/${slug}/questions/${questionId}`,
+          withStableOptionIds(body),
+        )
+      }
+      if (opts.attach?.length) {
+        data = await attachAfterSave(slug, questionId, opts.attach)
+      }
+      if (data === undefined) throw new Error("Nothing to update")
+      success("Question updated")
+      printJsonDocument(data)
     })
 
   question
     .command("delete <slug> <question-id>")
     .description("Delete a question")
     .action(async (slug: string, questionId: string) => {
-      try {
-        const client = getClient()
-        await client.delete(`/interviews/${slug}/questions/${questionId}`)
-        success("Question deleted")
-      } catch (err) {
-        handleError(err)
-      }
+      const client = getClient()
+      await client.delete(`/interviews/${slug}/questions/${questionId}`)
+      success("Question deleted")
     })
 
   question
@@ -642,14 +589,10 @@ export function registerOutlineCommand(program: Command): void {
     .description("Reorder questions within a section by UUID list")
     .argument("<uuids...>", "Ordered question UUIDs")
     .action(async (slug: string, sectionId: string, uuids: string[]) => {
-      try {
-        const client = getClient()
-        const data = await client.put(`/interviews/${slug}/sections/${sectionId}/questions/reorder`, { order: uuids })
-        success("Questions reordered")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
-      }
+      const client = getClient()
+      const data = await client.put(`/interviews/${slug}/sections/${sectionId}/questions/reorder`, { order: uuids })
+      success("Questions reordered")
+      printJsonDocument(data)
     })
 
   const option = question
@@ -662,20 +605,16 @@ export function registerOutlineCommand(program: Command): void {
     .requiredOption("--text <text>", "Option text")
     .option("--status <status>", "Option status: approve, reject, neutral")
     .action(async (slug: string, questionId: string, opts: { text: string; status?: string }) => {
-      try {
-        const options = await getQuestionOptions(slug, questionId)
-        const status = parseStatus(opts.status)
-        const nextOption: StudyGuideOptionValue = {
-          id: randomUUID(),
-          text: opts.text,
-          ...(status ? { status } : {}),
-        }
-        const data = await saveQuestionOptions(slug, questionId, [...options, nextOption])
-        success(`Option added: ${nextOption.id}`)
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
+      const options = await getQuestionOptions(slug, questionId)
+      const status = parseStatus(opts.status)
+      const nextOption: StudyGuideOptionValue = {
+        id: randomUUID(),
+        text: opts.text,
+        ...(status ? { status } : {}),
       }
+      const data = await saveQuestionOptions(slug, questionId, [...options, nextOption])
+      success(`Option added: ${nextOption.id}`)
+      printJsonDocument(data)
     })
 
   option
@@ -684,34 +623,26 @@ export function registerOutlineCommand(program: Command): void {
     .option("--text <text>", "New option text")
     .option("--status <status>", "New status: approve, reject, neutral")
     .action(async (slug: string, questionId: string, optionId: string, opts: { text?: string; status?: string }) => {
-      try {
-        if (opts.text === undefined && opts.status === undefined) {
-          throw new Error("Provide --text or --status")
-        }
-        const options = await getQuestionOptions(slug, questionId)
-        const data = await saveQuestionOptions(slug, questionId, updateOptionById(options, optionId, {
-          ...(opts.text !== undefined ? { text: opts.text } : {}),
-          ...(opts.status !== undefined ? { status: parseStatus(opts.status) } : {}),
-        }))
-        success(`Option updated: ${optionId}`)
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
+      if (opts.text === undefined && opts.status === undefined) {
+        throw new Error("Provide --text or --status")
       }
+      const options = await getQuestionOptions(slug, questionId)
+      const data = await saveQuestionOptions(slug, questionId, updateOptionById(options, optionId, {
+        ...(opts.text !== undefined ? { text: opts.text } : {}),
+        ...(opts.status !== undefined ? { status: parseStatus(opts.status) } : {}),
+      }))
+      success(`Option updated: ${optionId}`)
+      printJsonDocument(data)
     })
 
   option
     .command("delete <slug> <question-id> <option-id>")
     .description("Delete an option by UUID")
     .action(async (slug: string, questionId: string, optionId: string) => {
-      try {
-        const options = await getQuestionOptions(slug, questionId)
-        const data = await saveQuestionOptions(slug, questionId, deleteOptionById(options, optionId))
-        success(`Option deleted: ${optionId}`)
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
-      }
+      const options = await getQuestionOptions(slug, questionId)
+      const data = await saveQuestionOptions(slug, questionId, deleteOptionById(options, optionId))
+      success(`Option deleted: ${optionId}`)
+      printJsonDocument(data)
     })
 
   option
@@ -719,13 +650,9 @@ export function registerOutlineCommand(program: Command): void {
     .description("Reorder options without changing their UUIDs")
     .argument("<option-ids...>", "Every option UUID in the desired order")
     .action(async (slug: string, questionId: string, optionIds: string[]) => {
-      try {
-        const options = await getQuestionOptions(slug, questionId)
-        const data = await saveQuestionOptions(slug, questionId, reorderOptions(options, optionIds))
-        success("Options reordered")
-        printJsonDocument(data)
-      } catch (err) {
-        handleError(err)
-      }
+      const options = await getQuestionOptions(slug, questionId)
+      const data = await saveQuestionOptions(slug, questionId, reorderOptions(options, optionIds))
+      success("Options reordered")
+      printJsonDocument(data)
     })
 }

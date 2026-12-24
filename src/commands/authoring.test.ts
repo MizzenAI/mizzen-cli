@@ -6,6 +6,7 @@ import { join } from "node:path"
 import * as auth from "../auth"
 import * as config from "../config"
 import { ConfigSchema } from "../types/config"
+import { handleError } from "../errors"
 import { parseConfigJson, parseResearchMode, registerInterviewsCommand } from "./interviews"
 import { mediaContentType, registerMediaCommand } from "./media"
 import { mergeScaleValueLabels, parseLogic, parsePlannedMinutes, registerOutlineCommand } from "./questions"
@@ -49,7 +50,8 @@ async function run(...args: string[]) {
   registerOutlineCommand(program)
   registerMediaCommand(program)
   registerWalletCommand(program)
-  await program.parseAsync(args, { from: "user" })
+  // Same as main(): command errors surface through handleError.
+  await program.parseAsync(args, { from: "user" }).catch(handleError)
 }
 
 const path = (call: Call | undefined) => new URL(call!.url).pathname
@@ -317,7 +319,7 @@ describe("interview lifecycle, collaboration link and credits", () => {
 
     responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "api_scope_missing" } } })
     await expect(run("credits")).rejects.toThrow("exit:1")
-    expect(stderr).toContain("billing:read")
+    expect(stderr).toContain("permission scope")
 
     stderr = ""
     responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "workspace_suspended" } } })

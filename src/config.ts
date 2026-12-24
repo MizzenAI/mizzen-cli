@@ -5,6 +5,8 @@ import { ConfigSchema, type Config } from "./types/config"
 
 const CONFIG_DIR = join(homedir(), ".mizzen")
 const CONFIG_FILE = join(CONFIG_DIR, "config.json")
+const CONFIG_KEYS = ["api.base_url", "api.site_url", "api.timeout"] as const
+const RESET_HINT = ". Fix it or run: mizzen-cli config reset"
 
 function ensureConfigDir(): void {
   if (!existsSync(CONFIG_DIR)) {
@@ -12,70 +14,46 @@ function ensureConfigDir(): void {
   }
 }
 
-function getDefaultConfig(): Config {
-  return ConfigSchema.parse({})
+function validate(raw: unknown, source: string, hint = ""): Config {
+  const result = ConfigSchema.safeParse(raw)
+  if (!result.success) {
+    const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
+    throw new Error(`Invalid ${source}: ${issues}${hint}`)
+  }
+  return result.data
+}
+
+function saveConfig(config: unknown): Config {
+  ensureConfigDir()
+  const validated = validate(config, "config")
+  writeFileSync(CONFIG_FILE, JSON.stringify(validated, null, 2), { encoding: "utf-8", mode: 0o600 })
+  return validated
 }
 
 export function loadConfig(): Config {
-  ensureConfigDir()
+  if (!existsSync(CONFIG_FILE)) return saveConfig(ConfigSchema.parse({}))
 
-  if (!existsSync(CONFIG_FILE)) {
-    const defaults = getDefaultConfig()
-    writeFileSync(CONFIG_FILE, JSON.stringify(defaults, null, 2), { encoding: "utf-8", mode: 0o600 })
-    return defaults
-  }
-
+  // Fail loudly: silently falling back to defaults would point a broken config at production.
+  let parsed: unknown
   try {
-    const raw = readFileSync(CONFIG_FILE, "utf-8")
-    const parsed = JSON.parse(raw)
-    return ConfigSchema.parse(parsed)
-  } catch {
-    return getDefaultConfig()
+    parsed = JSON.parse(readFileSync(CONFIG_FILE, "utf-8"))
+  } catch (err) {
+    throw new Error(`Invalid ${CONFIG_FILE}: ${err instanceof Error ? err.message : String(err)}${RESET_HINT}`)
   }
-}
-
-export function saveConfig(config: Config): void {
-  ensureConfigDir()
-  const validated = ConfigSchema.parse(config)
-  writeFileSync(CONFIG_FILE, JSON.stringify(validated, null, 2), { encoding: "utf-8", mode: 0o600 })
+  return validate(parsed, CONFIG_FILE, RESET_HINT)
 }
 
 export function resetConfig(): Config {
-  const defaults = getDefaultConfig()
-  saveConfig(defaults)
-  return defaults
+  return saveConfig(ConfigSchema.parse({}))
 }
 
 export function updateConfig(key: string, value: string): Config {
+  if (!(CONFIG_KEYS as readonly string[]).includes(key)) {
+    throw new Error(`Unknown config key: ${key}. Valid keys: ${CONFIG_KEYS.join(", ")}`)
+  }
+  const field = key.slice("api.".length)
   const config = loadConfig()
-  const parts = key.split(".")
-
-  if (parts.length !== 2) {
-    throw new Error(`Invalid config key: ${key}. Use format: section.key (e.g., api.base_url)`)
-  }
-
-  const [section, field] = parts as [string, string]
-
-  if (section === "api" && field === "base_url") {
-    return saveAndReturn({ ...config, api: { ...config.api, base_url: value } })
-  }
-  if (section === "api" && field === "site_url") {
-    return saveAndReturn({ ...config, api: { ...config.api, site_url: value } })
-  }
-  if (section === "api" && field === "timeout") {
-    const num = parseInt(value, 10)
-    if (isNaN(num)) throw new Error(`Invalid timeout value: ${value}`)
-    return saveAndReturn({ ...config, api: { ...config.api, timeout: num } })
-  }
-
-  throw new Error(
-    `Unknown config key: ${key}. Valid keys: api.base_url, api.site_url, api.timeout`
-  )
-}
-
-function saveAndReturn(config: Config): Config {
-  saveConfig(config)
-  return config
+  return saveConfig({ ...config, api: { ...config.api, [field]: field === "timeout" ? Number(value) : value } })
 }
 
 export function getConfigDir(): string {

@@ -2,7 +2,6 @@ import { Command } from "commander"
 import { readFileSync } from "node:fs"
 import { basename, extname } from "node:path"
 import { getClient } from "../client"
-import { handleError } from "../errors"
 import { printJsonDocument, success } from "../output"
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -72,12 +71,8 @@ export function registerMediaCommand(program: Command): void {
       + "question media[] or option image (images only)",
     )
     .action(async (slug: string, files: string[]) => {
-      try {
-        const refs = await uploadMediaFiles(slug, files)
-        success(`Uploaded ${refs.length} file(s)`)
-        printJsonDocument({ media: refs })
-      } catch (err) {
-        handleError(err)
-      }
+      const refs = await uploadMediaFiles(slug, files)
+      success(`Uploaded ${refs.length} file(s)`)
+      printJsonDocument({ media: refs })
     })
 }

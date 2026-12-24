@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setClientVersion } from "./client"
-import { isConfigured, maskApiKey, loadApiKey } from "./auth"
+import { maskApiKey, loadApiKey } from "./auth"
+import { handleError } from "./errors"
 import { registerAuthCommand } from "./commands/auth"
 import { registerConfigCommand } from "./commands/config"
 import { registerInterviewsCommand } from "./commands/interviews"
@@ -17,22 +18,19 @@ import { checkForUpdate, runUpdateWorkerIfRequested } from "./update-notifier"
 import { setUpdateNotice, updateWarningMessage, warning, wasUpdateNoticeIncluded } from "./output"
 
 function loadVersion(): string {
-  try {
-    const currentDir = dirname(fileURLToPath(import.meta.url))
-    const pkgPath = join(currentDir, "..", "package.json")
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"))
-    return pkg.version ?? "0.0.0"
-  } catch {
-    return "0.0.0"
-  }
+  const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json")
+  return (JSON.parse(readFileSync(pkgPath, "utf-8")) as { version: string }).version
 }
 
 function buildStatusLine(): string {
-  if (!isConfigured()) {
-    return "Not configured. Run: mizzen-cli auth set-key <your-api-key>"
+  // Help text must still render (and `auth set-key` still run) when credentials are broken.
+  let key: string | null
+  try {
+    key = loadApiKey()
+  } catch (err) {
+    return (err as Error).message
   }
-  const key = loadApiKey()
-  return key ? `Authenticated (${maskApiKey(key)})` : "Not configured"
+  return key ? `Authenticated (${maskApiKey(key)})` : "Not configured. Run: mizzen-cli auth set-key <your-api-key>"
 }
 
 function createProgram(version: string): Command {
@@ -72,11 +70,5 @@ async function main(): Promise<void> {
   await program.parseAsync(process.argv)
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof Error) {
-    process.stderr.write(`Error: ${err.message}\n`)
-  } else {
-    process.stderr.write(`Error: ${String(err)}\n`)
-  }
-  process.exit(1)
-})
+// Command actions throw; every error is reported here in one place.
+main().catch(handleError)
