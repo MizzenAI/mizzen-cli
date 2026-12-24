@@ -1,6 +1,7 @@
 import { Command } from "commander"
 import { readFileSync } from "node:fs"
 import { getClient, type QueryParams } from "../../client"
+import { loadConfig } from "../../config"
 import { handleError } from "../../errors"
 import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
 import {
@@ -37,6 +38,10 @@ function formatSseProgress(data: unknown): string {
   return JSON.stringify(data)
 }
 
+function shortId(id: string): string {
+  return id.length > 12 ? id.slice(0, 8) : id
+}
+
 function formatSessionParticipants(session: ChatSession): string {
   if (Array.isArray(session.participants) && session.participants.length > 0) {
     return session.participants
@@ -48,6 +53,52 @@ function formatSessionParticipants(session: ChatSession): string {
   }
   if (session.persona_id) return session.persona_id
   return "-"
+}
+
+export function formatSessionParticipantsCompact(session: ChatSession): string {
+  if (Array.isArray(session.participants) && session.participants.length > 0) {
+    if (session.participants.length === 1) {
+      const pid = session.participants[0]!.persona_id
+      const name = session.participant_names?.[pid]
+      return name ? `${name} (${shortId(pid)})` : pid
+    }
+    const labels = session.participants.map(
+      (p) => session.participant_names?.[p.persona_id] || shortId(p.persona_id),
+    )
+    const maxShown = 3
+    if (labels.length <= maxShown) {
+      return truncate(labels.join(", "), 48)
+    }
+    const head = labels.slice(0, maxShown).join(", ")
+    const rest = labels.length - maxShown
+    return `${truncate(head, 36)} +${rest} (${labels.length})`
+  }
+  if (session.persona_id) {
+    const name = session.participant_names?.[session.persona_id]
+    return name ? `${name} (${shortId(session.persona_id)})` : session.persona_id
+  }
+  return "-"
+}
+
+export function resolveChatAskQuestion(
+  rawQuestion: string | undefined,
+  opts: { attach?: string[] },
+  readStdin: () => string = () => readFileSync(0, "utf-8"),
+): string {
+  let question: string
+  if (rawQuestion === "-") {
+    question = readStdin().trim()
+  } else if (rawQuestion !== undefined) {
+    question = rawQuestion
+  } else {
+    question = ""
+  }
+
+  const hasAttach = Boolean(opts.attach && opts.attach.length > 0)
+  if (!question.trim() && !hasAttach) {
+    throw new Error("Provide a non-empty question argument (use '-' to read from stdin, or pass --attach <files...>)")
+  }
+  return question
 }
 
 export function isConcatenatedSpeechesAnswer(answer: string, speeches: GroupSpeech[]): boolean {
@@ -132,11 +183,19 @@ export function registerPersonaChatCommands(persona: Command): void {
       "Sign and upload attachment files (jpg/png/webp/mp3/m4a/wav/webm/pdf/doc/docx/xlsx/pptx/txt/csv/md, max 20MB)",
     )
     .option("--json", "Output raw JSON")
-    .action(async (files: string[]) => {
+    .action(async (files: string[], opts: { json?: boolean }) => {
       try {
         const refs = await uploadPersonaAttachments(files)
+        if (opts.json) {
+          printJsonDocument({ attachments: refs })
+          return
+        }
         success(`Uploaded ${refs.length} attachment(s)`)
-        printJsonDocument({ attachments: refs })
+        printData(
+          ["Filename", "Media Type", "Object Key"],
+          refs.map((ref) => [ref.filename, ref.media_type, ref.object_key]),
+          { attachments: refs },
+        )
       } catch (err) {
         handleError(err)
       }
@@ -242,7 +301,7 @@ export function registerPersonaChatCommands(persona: Command): void {
             s.id,
             s.kind ?? "1v1",
             truncate(s.subject ?? "-", 40),
-            truncate(formatSessionParticipants(s), 40),
+            formatSessionParticipantsCompact(s),
             formatTimestamp(s.created_at),
           ]),
           data,
@@ -378,9 +437,12 @@ export function registerPersonaChatCommands(persona: Command): void {
 
   chat
     .command("ask <session-id> [question]")
-    .description("Ask a question in a chat session (streams SSE keepalive by default; use '-' for stdin)")
-    .option("--attach <files...>", "Upload and attach files to this turn")
-    .option("--personas <ids...>", "Target specific persona UUIDs in a group chat")
+    .description(
+      "Ask a question in a chat session (streams SSE keepalive by default; use '-' for stdin; "
+      + "place <question> before --attach/--personas or separate with '--')",
+    )
+    .option("--attach <files...>", "Upload and attach files to this turn (place <question> before --attach or use '--')")
+    .option("--personas <ids...>", "Target specific persona UUIDs in a group chat (place <question> before --personas or use '--')")
     .option("--request-id <id>", "Idempotent request UUID (auto-generated UUIDv4 if omitted)")
     .option("--no-stream", "Disable SSE streaming and wait for a single JSON response (180s timeout)")
     .option("--timeout <seconds>", "Override request / SSE idle timeout in seconds")
@@ -394,16 +456,7 @@ export function registerPersonaChatCommands(persona: Command): void {
       json?: boolean
     }) => {
       try {
-        let question: string
-        if (rawQuestion === "-") {
-          question = readFileSync(0, "utf-8").trim()
-        } else if (rawQuestion !== undefined) {
-          question = rawQuestion
-        } else if (opts.attach && opts.attach.length > 0) {
-          question = ""
-        } else {
-          throw new Error("Provide a question argument (use '-' to read from stdin, or pass --attach <files...>)")
-        }
+        const question = resolveChatAskQuestion(rawQuestion, opts)
 
         const requestId = resolveRequestId(opts.requestId)
         const personaIds = normalizeIdList(opts.personas)
@@ -514,9 +567,14 @@ export function registerPersonaChatCommands(persona: Command): void {
           printJsonDocument(data)
           return
         }
+        const siteUrl = loadConfig().api.site_url.replace(/\/+$/, "")
+        const shareUrl = data.token
+          ? `${siteUrl}/persona/share#${new URLSearchParams({ token: data.token }).toString()}`
+          : "-"
         success("Share grant created")
         printKeyValue([
           ["Share ID", data.id ?? "-"],
+          ["Share URL", shareUrl],
           ["Token", data.token ?? "-"],
           ["Turns", formatSimpleValue(turnIds)],
         ])

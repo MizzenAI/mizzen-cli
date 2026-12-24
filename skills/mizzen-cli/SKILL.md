@@ -11,7 +11,7 @@ description: |
 
 # Mizzen CLI Skill
 
-通过 Mizzen CLI 设计和管理用户研究访谈。本 skill 包含访谈设计方法论和 CLI 使用指南。
+通过 Mizzen CLI 设计和管理用户研究访谈，并开展 AI Persona 构建、自动分群、对话与批量研究。本 skill 包含访谈设计方法论、Persona 研究工作流和 CLI 使用指南。
 
 **CRITICAL — 使用任何 CLI 命令前，必须先确认认证状态：`mizzen-cli auth status`**
 
