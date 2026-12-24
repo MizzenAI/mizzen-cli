@@ -72,7 +72,7 @@ export function formatStructuredDetail(value: unknown): string | undefined {
   const message = typeof detail["message"] === "string" && detail["message"] ? detail["message"] : undefined
   const path = typeof detail["path"] === "string" && detail["path"] ? detail["path"] : undefined
   if (!code && !message) return undefined
-  return [code, message, path ? `at ${path}` : undefined].filter(Boolean).join(": ")
+  return [code, message === code ? undefined : message, path ? `at ${path}` : undefined].filter(Boolean).join(": ")
 }
 
 export function setClientVersion(version: string): void {
@@ -240,7 +240,8 @@ export class MizzenClient {
   private requireApiKey(): string {
     const apiKey = loadApiKey()
     if (!apiKey) {
-      throw new ApiError(401, "No API key configured. Run: mizzen-cli auth set-key <your-api-key>")
+      // handleError appends the `auth set-key` hint to every 401.
+      throw new ApiError(401, "No API key configured.")
     }
     return apiKey
   }
@@ -284,7 +285,8 @@ export class MizzenClient {
 
   /**
    * Backend errors use the envelope `{error: {code, error_code, message, details?, ...}}`; 422 field
-   * errors are listed under `error.details`. Only Starlette's routing 404/405 send `{detail: "..."}`.
+   * errors are listed under `error.details`. Responses that bypass the handler (Starlette routing 404/405,
+   * middleware such as 413/429) send `{detail: "..."}`; proxies may send plain text.
    */
   private async parseErrorResponse(response: Response): Promise<ApiError> {
     const text = await response.text()

@@ -325,6 +325,16 @@ describe("publish quota confirmation", () => {
     expect(stderr).not.toContain("--confirm-quota-changes")
   })
 
+  test("a stale preview without a fresh token says to re-run without the confirm flag", async () => {
+    responses.push({ status: 409, body: { error: {
+      code: 409, type: "http_error", error_code: "QUOTA_PREVIEW_STALE", message: "QUOTA_PREVIEW_STALE",
+      quota_preview_token: null, quota_impacts: [],
+    } } })
+    await expect(command("publish", "study", "--confirm-quota-changes", "old")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("[409] QUOTA_PREVIEW_STALE\n")
+    expect(stderr).toContain("re-run publish without --confirm-quota-changes")
+  })
+
   test("--confirm-quota-changes sends the token with the publish", async () => {
     responses.push({ body: published })
     await command("publish", "study", "--confirm-quota-changes", "tok-1")

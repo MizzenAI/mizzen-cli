@@ -31,7 +31,7 @@ function saveConfig(config: unknown): Config {
 }
 
 export function loadConfig(): Config {
-  if (!existsSync(CONFIG_FILE)) return saveConfig(ConfigSchema.parse({}))
+  if (!existsSync(CONFIG_FILE)) return saveConfig({})
 
   // Fail loudly: silently falling back to defaults would point a broken config at production.
   let parsed: unknown
@@ -44,7 +44,7 @@ export function loadConfig(): Config {
 }
 
 export function resetConfig(): Config {
-  return saveConfig(ConfigSchema.parse({}))
+  return saveConfig({})
 }
 
 export function updateConfig(key: string, value: string): Config {

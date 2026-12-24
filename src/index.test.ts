@@ -29,10 +29,15 @@ describe("broken local files fail closed", () => {
     expect(stderr).toContain("api.timeout")
   })
 
-  test("unreadable credentials.json exits 1 with a set-key hint", async () => {
-    const { stderr, exitCode } = await runWithHome({ "credentials.json": "{oops" }, ["auth", "status"])
-    expect(exitCode).toBe(1)
-    expect(stderr).toContain("credentials.json")
-    expect(stderr).toContain("auth set-key")
-  })
+  test.each(["{oops mk_secret_fragment", "null", JSON.stringify({ api_key: 1 })])(
+    "unusable credentials.json %s exits 1 with a set-key hint and never echoes the file",
+    async (content) => {
+      const { stderr, exitCode } = await runWithHome({ "credentials.json": content }, ["auth", "status"])
+      expect(exitCode).toBe(1)
+      expect(stderr).toContain("credentials.json")
+      expect(stderr).toContain("auth set-key")
+      expect(stderr).not.toContain("mk_secret_fragment")
+      expect(stderr).not.toContain("TypeError")
+    },
+  )
 })

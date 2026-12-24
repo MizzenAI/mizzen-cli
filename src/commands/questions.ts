@@ -1,6 +1,6 @@
 import { Command } from "commander"
 import { randomUUID } from "node:crypto"
-import { getClient } from "../client"
+import { ApiError, getClient } from "../client"
 import { success, printJsonDocument, printData } from "../output"
 import { parseJsonObject } from "../json"
 import { uploadMediaFiles } from "./media"
@@ -22,11 +22,12 @@ async function attachAfterSave(slug: string, questionId: string, files: string[]
       media: [...(latest.media ?? []), ...uploaded],
     })
   } catch (err) {
-    if (err instanceof Error) {
-      err.message = `Question ${questionId} was saved, but attaching files failed: ${err.message}\n` +
-        `Retry with: mizzen-cli outline question update ${slug} ${questionId} --attach <files...>`
-    }
-    throw err
+    // handleError prints ApiError.detail (not .message), so build a plain error carrying both.
+    const cause = err instanceof ApiError ? `[${err.status}] ${err.detail}` : err instanceof Error ? err.message : String(err)
+    throw new Error(
+      `Question ${questionId} was saved, but attaching files failed: ${cause}\n`
+        + `Retry with: mizzen-cli outline question update ${slug} ${questionId} --attach <files...>`,
+    )
   }
 }
 
