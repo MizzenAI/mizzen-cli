@@ -70,12 +70,12 @@ CLI 会主动拦截缺少 `--yes` 的调用。Agent 必须先向用户展示即�
 
 ## 5. 异步任务与幂等重试模式
 
-- `build`、`update run`、`grouping start`、`grouping confirm`、`research run/interview/ask/review` 均为异步任务（HTTP `202`），默认立即返回 `task_id`。
+- `build`、`update run`、`grouping start`、`grouping confirm`、`research run/interview/ask/review` 均为异步任务（HTTP `202`），默认立即返回 `task_id`，构建和更新还返回 `persona_id`。受理回执不代表当前状态，幂等重放可能返回已经完成的任务。
 - **两种等待方式**：
   1. **阻塞等待**：追加 `--wait`（默认每 2s 轮询 `GET /personas/tasks/{task_id}`，最长等待 600s，可用 `--poll-interval` / `--wait-timeout` 调整）。轮询开始前会先在 `stderr` 打印 `Task ID`，遇到瞬态 `429/502/503/504` 或网络抖动会自动退避重试；任务成功时会自动拉取最终结果（`grouping start --wait` 自动拉取分群草案，`research * --wait` 自动拉取研究结果）；失败或超时打印 `task_id` 与 `persona task get <task-id>` 恢复命令并以退出码 1 退出。
   2. **非阻塞查询**：不加 `--wait`，稍后通过 `persona task get <task-id>`、`persona task usage <task-id>`、`persona grouping get <task-id>` 或 `persona research get <task-id>` 查询，必要时用 `persona task retry/cancel <task-id>` 控制。
 - **任务状态枚举**：`queued` → `running` → `succeeded` / `failed` / `cancelled`。其中 `grouping` 任务达到 `succeeded` 后，调用 `persona grouping get <task-id>` 查看业务状态（如 `awaiting_confirmation`）及 `proposal_id`，再与用户确认后执行 `persona grouping confirm <task-id>`。
-- **幂等保护**：CLI 会为未指定 `--idempotency-key`（或 `chat ask` 的 `--request-id`）的请求自动生成 UUIDv4；遇到网络超时需要安全重试时，复用同一 `--idempotency-key` / `--request-id` 可避免重复扣费或重复生成。
+- **幂等保护**：支持该选项的命令会为未指定 `--idempotency-key`（或 `chat ask` 的 `--request-id`）的请求自动生成 UUIDv4；遇到网络超时需要安全重试时，复用同一 `--idempotency-key` / `--request-id` 可避免重复扣费或重复生成。
 
 ---
 
@@ -94,6 +94,10 @@ mizzen-cli persona build --name "一线城市效率型用户" --sample-ids <s1> 
 ```
 
 ### B. 自动分群 → 审核草案 → 确认批量构建
+
+- `build`、`grouping explore/start` 只选样本 ID、查询或快照中的一个。`update run` 仅选样本 ID 或快照。不应把不完整的分组选择条件用于整张快照构建。
+- 先检查 `proposal.status`。旧版 V1 用完整且互斥的 `member_ids` 和 `unassigned_ids`。S9 用 V2，取 `recommended_k` 匹配的候选，核对人数、定义和待分配数。推荐项缺失、分组为空或状态未到 `awaiting_confirmation` 时停止确认。详见 [确认模板](../references/persona.md)。
+
 ```bash
 # 可选：先同步探索原型（180s 超时）
 mizzen-cli persona grouping explore --sample-ids <s1> <s2> <s3> <s4> --target-cluster-count 3 --json
@@ -102,7 +106,8 @@ mizzen-cli credits --json
 mizzen-cli persona estimate --input '{"kind":"grouping_start","sample_count":4}' --json
 mizzen-cli persona grouping start --sample-ids <s1> <s2> <s3> <s4> --auto-explore --wait --json
 # 向用户展示 proposal_id 与各分组，估分 grouping_confirm 并获用户确认
-mizzen-cli persona estimate --kind grouping_confirm --sample-ids <s1> <s2> <s3> <s4> --group-count 3 --include-balance --json
+# S9 示例，替换快照、推荐 k 和实际组数。旧版可改用 --sample-ids
+mizzen-cli persona estimate --kind grouping_confirm --input '{"snapshot_id":"<snapshot-id>","candidate_k":2,"group_count":2}' --include-balance --json
 mizzen-cli persona grouping confirm <task-id> --file confirm.json --wait --json
 ```
 
@@ -110,7 +115,7 @@ mizzen-cli persona grouping confirm <task-id> --file confirm.json --wait --json
 ```bash
 mizzen-cli persona list --json
 mizzen-cli persona chat start <persona-id> --json
-# 注意：<question> 必须写在 --attach / --personas 之前（或使用 '--' 分隔）；当前附件仅支持 15 类非视频文件 <= 20MB
+# 注意：<question> 必须写在 --attach / --personas 之前（或使用 '--' 分隔）；每轮最多 16 个附件，包括至多 1 个视频（MP4/MOV/WebM ≤100 MiB，≤180 秒），非视频 ≤20 MiB
 mizzen-cli persona chat ask <session-id> "看到这个新包装你的第一反应是什么？" --attach concept.png --json
 # 如需外部分享给团队查看（非 --json 会直接打印 Share URL：<site_url>/persona/share#token=<token>）
 mizzen-cli persona chat share create <session-id> --turns <turn-id> --json
