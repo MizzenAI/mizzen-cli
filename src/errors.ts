@@ -98,7 +98,8 @@ export function quotaDetails(err: ApiError): string {
   if (err.code !== "QUOTA_PUBLISH_BLOCKED" && typeof token === "string" && token) {
     lines.push(`Review the changes above, then confirm with: --confirm-quota-changes ${token}`)
   } else if (err.code === "QUOTA_PREVIEW_STALE") {
-    lines.push("The confirmed preview is out of date: re-run publish without --confirm-quota-changes to review the latest changes.")
+    lines.push("The confirmed preview is out of date. Check the outline, then re-run publish without --confirm-quota-changes: "
+      + "it lists any remaining quota changes, or publishes directly if none are left.")
   }
   return lines.join("\n")
 }
