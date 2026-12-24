@@ -1,24 +1,22 @@
 export interface PersonaSummary {
   id: string
-  readable_id?: number | string | null
+  readable_id?: number | null
   name: string
   status: string
   current_version_id?: string | null
   stale_reason?: Record<string, unknown> | null
   stale_since?: string | null
-  [key: string]: unknown
 }
 
 export interface PersonaListResponse {
   items: PersonaSummary[]
   next_after?: string | null
   total?: number | null
-  [key: string]: unknown
 }
 
 export interface PersonaCatalogItem {
   id: string
-  readable_id?: number | string | null
+  readable_id?: number | null
   name: string
   status: string
   current_version_id?: string | null
@@ -33,7 +31,6 @@ export interface PersonaCatalogItem {
   sample_count?: number | null
   updated_at?: string | null
   created_at?: string | null
-  [key: string]: unknown
 }
 
 export interface PersonaCatalogResponse {
@@ -43,7 +40,6 @@ export interface PersonaCatalogResponse {
   current_count?: number | null
   page_size?: number | null
   page?: number | null
-  [key: string]: unknown
 }
 
 export type PersonaDetail = PersonaSummary
@@ -51,31 +47,27 @@ export type PersonaDetail = PersonaSummary
 export interface PersonaStatusResponse {
   persona_id: string
   status: string
-  [key: string]: unknown
 }
 
 export interface PersonaVersionSummary {
   id: string
   version_no: number
   created_at: string
-  [key: string]: unknown
 }
 
 export interface PersonaVersionDetail {
   id?: string
   version_no: number
-  portrait: Record<string, unknown> | unknown
+  portrait: Record<string, unknown>
   group_tags: unknown[]
   members: Array<Record<string, unknown>>
   avatar_url?: string | null
-  [key: string]: unknown
 }
 
 export interface PersonaBackground {
   revision: number
   content: string
   enabled: boolean
-  [key: string]: unknown
 }
 
 export type PersonaBackgroundUpdateResponse = Record<string, number>
@@ -83,7 +75,6 @@ export type PersonaBackgroundUpdateResponse = Record<string, number>
 export interface SampleProject {
   id: string
   title: string
-  [key: string]: unknown
 }
 
 export interface SampleTag {
@@ -93,11 +84,10 @@ export interface SampleTag {
   source_version: string | null
   name: string
   theme?: string | null
-  value_type: "single" | "multi" | "number" | "text" | string
-  options?: string[]
+  value_type: "single" | "multi" | "number" | "text"
+  options: string[]
   definition: string
   allow_inference?: boolean
-  [key: string]: unknown
 }
 
 export interface SampleQuery {
@@ -107,31 +97,24 @@ export interface SampleQuery {
   conditions?: unknown[]
   match?: string
   include_inferred?: boolean
-  [key: string]: unknown
 }
 
 export interface SampleSearchItem {
-  id?: string
-  sample_id?: string
-  name?: string | null
-  label?: string | null
-  participant_name?: string | null
-  project_id?: string | null
-  project_ids?: string[]
-  project_title?: string | null
-  tags?: unknown
-  [key: string]: unknown
+  sample_id: string
+  name: string
+  project_ids: string[]
+  record_ids: string[]
+  tags: unknown[]
 }
 
 export interface SampleSearchResponse {
   items: SampleSearchItem[]
   next_after?: string | null
   total?: number | null
-  [key: string]: unknown
 }
 
 export interface CreditEstimate {
-  kind: "exact_formula" | "range" | "session_only" | "none" | "actual_only" | string
+  kind: "exact_formula" | "range" | "session_only" | "none" | "actual_only"
   min_credits?: number | null
   max_credits?: number | null
   transcript_bytes?: number | null
@@ -143,8 +126,7 @@ export interface CreditEstimate {
   cached_sample_count?: number | null
   available_credits?: number | null
   sufficient?: boolean | null
-  billing_channel?: "wallet" | "feishu_quota" | string | null
-  [key: string]: unknown
+  billing_channel?: "wallet" | "feishu_quota" | null
 }
 
 export interface BuildBrief {
@@ -153,12 +135,54 @@ export interface BuildBrief {
 }
 
 export interface UpdatePreviewResponse {
-  base_version_id?: string
-  sample_ids?: string[]
-  added_ids?: string[]
-  removed_ids?: string[]
-  manual_ids?: string[]
-  [key: string]: unknown
+  base_version_id: string
+  sample_ids: string[]
+  added_ids: string[]
+  removed_ids: string[]
+  manual_ids: string[]
+  snapshot_id: string | null
+  total_sample_count: number | null
+}
+
+interface Archetype {
+  archetype_id: string
+  name: string
+  summary: string
+}
+
+export interface ExploreResult {
+  status: "ok" | "insufficient_distinction"
+  total_samples: number
+  sampled_count: number
+  dimensions_used: string[]
+  estimated_outlier_count: number
+  rationale: string
+  archetypes: Array<Archetype & { estimated_total_count: number }>
+}
+
+interface LegacyProposal {
+  groups: Array<{ group_id: string; name: string; member_ids: string[] }>
+  members?: Array<{ excluded_reason: string | null }>
+  archetypes?: Archetype[]
+  unassigned_ids?: string[]
+}
+
+interface ShardedProposal {
+  proposal_id: string
+  recommended_k: number
+  candidates: Array<{
+    k: number
+    pending_count: number
+    groups: Array<{ group_id: string; name: string; size: number; definition: string }>
+  }>
+}
+
+export interface GroupingDetail {
+  task_id: string
+  status: string
+  snapshot_id?: string | null
+  proposal_id: string | null
+  proposal: ({ status: string; explanation: string } & (LegacyProposal | ShardedProposal)) | null
 }
 
 export type PersonaTaskStatus =
@@ -171,14 +195,14 @@ export type PersonaTaskStatus =
   | "awaiting_confirmation"
   | "canceled"
 
-export type PersonaTaskKind = "build" | "update" | "research" | "batch_build" | "reconcile"
+export type PersonaTaskKind = "build" | "update" | "research" | "batch_build" | "reconcile" | "snapshot"
 
 export interface PersonaTask {
   id: string
-  kind?: PersonaTaskKind | string
-  status: PersonaTaskStatus | string
+  kind?: PersonaTaskKind
+  status: PersonaTaskStatus
   stage?: string | null
-  progress?: number | Record<string, unknown> | null
+  progress?: Record<string, unknown>
   result?: Record<string, unknown> | null
   error?: string | Record<string, unknown> | null
   origin?: string | null
@@ -187,22 +211,18 @@ export interface PersonaTask {
   created_at?: string | null
   started_at?: string | null
   finished_at?: string | null
-  [key: string]: unknown
 }
 
 export interface PersonaTaskControlResponse {
   task_id: string
   status: string
   generation: number
-  [key: string]: unknown
 }
 
 export interface AsyncTaskAccepted {
   task_id: string
   persona_id?: string
-  id?: string
   status?: string
-  [key: string]: unknown
 }
 
 export interface AttachmentRef {
@@ -225,7 +245,7 @@ export interface ChatParticipant {
 
 export interface ChatSession {
   id: string
-  kind?: "multi" | "group_discussion" | string | null
+  kind?: "multi" | "group_discussion" | null
   persona_id?: string | null
   version_id?: string | null
   subject?: string | null
@@ -234,15 +254,13 @@ export interface ChatSession {
   participant_speaker_names?: Record<string, string>
   can_send?: boolean
   created_at?: string | null
-  [key: string]: unknown
 }
 
 export interface LinkRef {
   link_id: string
-  kind: "distribution" | "evidence" | "members" | string
+  kind: "distribution" | "evidence" | "members"
   anchor?: string | null
   stance_counts?: Record<string, number> | null
-  [key: string]: unknown
 }
 
 export interface GroupSpeech {
@@ -250,46 +268,42 @@ export interface GroupSpeech {
   version_id: string
   version_no?: number | null
   member_count?: number | null
-  phase?: "independent" | "response" | string | null
+  phase?: "independent" | "response" | null
   persona_name: string
   answer: string
-  status: "answered" | "failed" | string
+  status: "answered" | "failed"
   links?: LinkRef[]
-  [key: string]: unknown
 }
 
 export interface ChatTurn {
   id: string
   seq: number
   created_at?: string | null
-  kind?: "multi" | "group_discussion" | string | null
+  kind?: "multi" | "group_discussion" | null
   version_id?: string | null
   question?: string | null
   answer?: string | null
   background?: PersonaBackground | null
   participants?: ChatParticipant[]
   speeches?: GroupSpeech[]
-  action?: "run_discussion" | "reply" | string | null
-  discussion?: Record<string, unknown> | null
+  action?: "run_discussion" | "reply" | null
+  discussion?: { synthesis: { overview: string } | null } | null
   links?: LinkRef[]
   attachments?: Array<AttachmentRef & { size?: number; etag?: string }>
   follow_ups?: string[]
-  [key: string]: unknown
 }
 
 export interface AnswerLink {
   link_id: string
-  kind: "distribution" | "evidence" | "members" | string
+  kind: "distribution" | "evidence" | "members"
   anchor?: string | null
   stance_counts?: Record<string, number> | null
   payload: Record<string, unknown>
-  [key: string]: unknown
 }
 
 export interface ChatShareResponse {
   id: string
   token: string
-  [key: string]: unknown
 }
 
 export interface ChoiceQuestion {
@@ -314,17 +328,6 @@ export interface InterviewResearchSpec {
   report_focus_questions?: string[]
 }
 
-export interface ProductReviewSpec {
-  kind: "product_review"
-  objective: string
-  question: string
-  attachments?: AttachmentRef[]
-  discuss?: boolean
-  target_mode?: "single" | "compare" | "version"
-  objects?: Array<Record<string, unknown>>
-  [key: string]: unknown
-}
-
 export interface BatchQuestionsSpec {
   kind: "batch_qa"
   questions?: BatchQuestion[]
@@ -335,12 +338,10 @@ export interface BatchQuestionsSpec {
   attachments?: AttachmentRef[]
 }
 
-export type ResearchSpec = InterviewResearchSpec | ProductReviewSpec | BatchQuestionsSpec
-
 export interface ResearchRequest {
   idempotency_key: string
   persona_ids: string[]
   batch_thread_id?: string
   previous_batch_round_id?: string
-  spec: ResearchSpec
+  spec: InterviewResearchSpec | BatchQuestionsSpec
 }

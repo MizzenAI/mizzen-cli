@@ -5,7 +5,7 @@ import { loadConfig } from "../../config"
 import { handleError } from "../../errors"
 import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
 import {
-  asList,
+  requireList,
   formatSimpleValue,
   formatTimestamp,
   normalizeIdList,
@@ -15,8 +15,8 @@ import {
   printObjectSummary,
   resolveRequestId,
   truncate,
-  uploadPersonaAttachments,
 } from "./helpers"
+import { uploadPersonaAttachments } from "./attachments"
 import type { AnswerLink, ChatSession, ChatShareResponse, ChatTurn, GroupSpeech } from "./types"
 
 const DEFAULT_NON_STREAM_ASK_TIMEOUT_MS = 180_000
@@ -106,18 +106,14 @@ export function isConcatenatedSpeechesAnswer(answer: string, speeches: GroupSpee
   const nonEmpty = speeches.filter((s) => typeof s.answer === "string" && s.answer.trim().length > 0)
   if (nonEmpty.length === 0) return false
 
-  const byNewline = nonEmpty
-    .map((s) => `${(s.persona_name || s.persona_id).trim()}\n${s.answer.trim()}`)
-    .join("\n\n")
-  if (normalized === byNewline) return true
+  // Current responses concatenate the original speech text, including internal whitespace.
+  const original = nonEmpty.map(s => `${s.persona_name}\n${s.answer}`).join("\n\n")
+  if (normalized === original.trim()) return true
 
-  const byColon = nonEmpty
-    .map((s) => `${(s.persona_name || s.persona_id).trim()}: ${s.answer.trim()}`)
-    .join("\n\n")
-  if (normalized === byColon) return true
-
-  const byBodyOnly = nonEmpty.map((s) => s.answer.trim()).join("\n\n")
-  return normalized === byBodyOnly
+  return ["\n", ": ", ""].some(separator => nonEmpty.map(s => {
+    const prefix = separator ? (s.persona_name || s.persona_id).trim() + separator : ""
+    return prefix + s.answer.trim()
+  }).join("\n\n") === normalized)
 }
 
 function renderTurnDetail(turn: ChatTurn): void {
@@ -141,12 +137,9 @@ function renderTurnDetail(turn: ChatTurn): void {
       const statusTag = speech.status && speech.status !== "answered" ? ` (${speech.status})` : ""
       process.stdout.write(`\n[${speech.persona_name || speech.persona_id}${phaseTag}${statusTag}]\n${speech.answer}\n`)
     }
-    if (
-      typeof turn.answer === "string"
-      && turn.answer.trim().length > 0
-      && (turn.action === "run_discussion" || !isConcatenatedSpeechesAnswer(turn.answer, speeches))
-    ) {
-      process.stdout.write(`\n[Summary]\n${turn.answer}\n`)
+    const summary = turn.action === "run_discussion" || turn.discussion?.synthesis != null
+    if (turn.answer?.trim() && (summary || !isConcatenatedSpeechesAnswer(turn.answer, speeches))) {
+      process.stdout.write(`\n[${summary ? "Summary" : "Answer"}]\n${turn.answer}\n`)
     }
   } else if (typeof turn.answer === "string" && turn.answer.length > 0) {
     process.stdout.write(`\n${turn.answer}\n`)
@@ -180,7 +173,7 @@ export function registerPersonaChatCommands(persona: Command): void {
   attachment
     .command("upload <files...>")
     .description(
-      "Sign and upload attachment files (jpg/png/webp/mp3/m4a/wav/webm/pdf/doc/docx/xlsx/pptx/txt/csv/md, max 20MB)",
+      "Upload up to 16 files. MP4/MOV/video WebM ≤100 MiB, audio WebM and other supported files ≤20 MiB",
     )
     .option("--json", "Output raw JSON")
     .action(async (files: string[], opts: { json?: boolean }) => {
@@ -283,13 +276,13 @@ export function registerPersonaChatCommands(persona: Command): void {
         if (opts.beforeId !== undefined) params["before_id"] = opts.beforeId
         if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
 
-        const data = await getClient().get<ChatSession[] | { items: ChatSession[] }>("/personas/sessions", params)
+        const data = await getClient().get<ChatSession[]>("/personas/sessions", params)
         if (opts.json) {
           printJsonDocument(data)
           return
         }
 
-        const items = asList<ChatSession>(data)
+        const items = requireList(data)
         if (items.length === 0) {
           info("No chat sessions found.")
           return
@@ -355,7 +348,7 @@ export function registerPersonaChatCommands(persona: Command): void {
         if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
         if (opts.full) params["full"] = true
 
-        const data = await getClient().get<ChatTurn[] | { items: ChatTurn[] }>(
+        const data = await getClient().get<ChatTurn[]>(
           `/personas/sessions/${encodeURIComponent(sessionId)}/turns`,
           params,
         )
@@ -364,7 +357,7 @@ export function registerPersonaChatCommands(persona: Command): void {
           return
         }
 
-        const items = asList<ChatTurn>(data)
+        const items = requireList(data)
         if (items.length === 0) {
           info("No turns in this session yet.")
           return
@@ -441,7 +434,7 @@ export function registerPersonaChatCommands(persona: Command): void {
       "Ask a question in a chat session (streams SSE keepalive by default; use '-' for stdin; "
       + "place <question> before --attach/--personas or separate with '--')",
     )
-    .option("--attach <files...>", "Upload and attach files to this turn (place <question> before --attach or use '--')")
+    .option("--attach <files...>", "Up to 16 files, one MP4/MOV/video WebM ≤100 MiB. Other files ≤20 MiB")
     .option("--personas <ids...>", "Target specific persona UUIDs in a group chat (place <question> before --personas or use '--')")
     .option("--request-id <id>", "Idempotent request UUID (auto-generated UUIDv4 if omitted)")
     .option("--no-stream", "Disable SSE streaming and wait for a single JSON response (180s timeout)")
@@ -466,7 +459,7 @@ export function registerPersonaChatCommands(persona: Command): void {
 
         const client = getClient()
         const attachments = opts.attach && opts.attach.length > 0
-          ? await uploadPersonaAttachments(opts.attach, client)
+          ? await uploadPersonaAttachments(opts.attach, { kind: "chat" })
           : []
 
         const body: Record<string, unknown> = {

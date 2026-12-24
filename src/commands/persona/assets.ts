@@ -4,7 +4,7 @@ import { handleError } from "../../errors"
 import { colorStatus } from "../../format"
 import { info, printData, printJson, printJsonDocument, printKeyValue, success } from "../../output"
 import {
-  asList,
+  requireList,
   asRecord,
   collectOption,
   formatSimpleValue,
@@ -98,7 +98,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
           return
         }
 
-        const items = asList<PersonaListResponse["items"][number]>(data)
+        const items = requireList(data.items)
         if (items.length === 0) {
           info("No personas found.")
           return
@@ -188,7 +188,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
           return
         }
 
-        const items = asList<PersonaCatalogResponse["items"][number]>(data)
+        const items = requireList(data.items)
         if (items.length === 0) {
           info("No personas matched the catalog filter.")
           return
@@ -262,7 +262,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
       try {
         const params: QueryParams = {}
         if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
-        const data = await getClient().get<PersonaVersionSummary[] | { items: PersonaVersionSummary[] }>(
+        const data = await getClient().get<PersonaVersionSummary[]>(
           `/personas/${encodeURIComponent(personaId)}/versions`,
           params,
         )
@@ -271,7 +271,7 @@ export function registerPersonaAssetCommands(persona: Command): void {
           return
         }
 
-        const items = asList<PersonaVersionSummary>(data)
+        const items = requireList(data)
         if (items.length === 0) {
           info("No versions found.")
           return

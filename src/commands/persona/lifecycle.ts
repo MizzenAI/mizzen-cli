@@ -2,142 +2,147 @@ import { Command } from "commander"
 import { getClient, type QueryParams } from "../../client"
 import { handleError } from "../../errors"
 import { colorStatus } from "../../format"
-import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
+import { printData, printJsonDocument, printKeyValue } from "../../output"
 import {
-  asList,
-  asRecord,
   buildBriefObject,
-  extractTaskId,
-  formatSimpleValue,
-  formatTaskProgress,
-  formatTimestamp,
   normalizeIdList,
   parseIntRange,
   parseOptionalBoolean,
-  printObjectSummary,
   readJsonInput,
   resolveIdempotencyKey,
-  resolveWaitOptions,
   truncate,
-  waitForPersonaTask,
 } from "./helpers"
-import type { AsyncTaskAccepted, PersonaTask } from "./types"
+import { submitPersonaTask, taskCommand, type TaskOptions } from "./tasks"
+import type { ExploreResult, GroupingDetail, UpdatePreviewResponse } from "./types"
 
 const GROUPING_EXPLORE_TIMEOUT_MS = 180_000
 
-function printTaskSummary(task: PersonaTask): void {
-  const pairs: Array<[string, string]> = [
-    ["Task ID", task.id],
-    ["Kind", task.kind ?? "-"],
-    ["Status", colorStatus(task.status)],
-    ["Stage", task.stage ?? "-"],
-    ["Progress", formatTaskProgress(task.progress)],
-    ["Created", formatTimestamp(task.created_at)],
-    ["Finished", formatTimestamp(task.finished_at)],
-  ]
-  if (task.result && typeof task.result === "object") {
-    const res = task.result
-    if (typeof res["persona_id"] === "string") pairs.push(["Persona ID", res["persona_id"]])
-    if (typeof res["version_id"] === "string") pairs.push(["Version ID", res["version_id"]])
-    if (Array.isArray(res["persona_ids"])) pairs.push(["Persona IDs", res["persona_ids"].join(", ")])
+function validateSource(body: Record<string, unknown>, mode: "build" | "update" | "grouping"): void {
+  const { sample_ids: ids, sample_query: query, snapshot_id: snapshot } = body
+  const grouping = mode === "grouping"
+  if (ids != null && !Array.isArray(ids)) throw new Error("sample_ids must be an array")
+  if (snapshot != null && (typeof snapshot !== "string" || !snapshot.trim())) {
+    throw new Error("snapshot_id must be a non-empty UUID")
   }
-  printKeyValue(pairs)
-}
-
-function printGroupingDetail(data: Record<string, unknown>): void {
-  const proposal = asRecord(data["proposal"])
-  const pairs: Array<[string, string]> = []
-  if (data["task_id"] ?? data["id"]) pairs.push(["Task ID", String(data["task_id"] ?? data["id"])])
-  const taskStatus = typeof data["status"] === "string" ? data["status"] : undefined
-  const proposalStatus = typeof proposal["status"] === "string" ? proposal["status"] : undefined
-  if (taskStatus) pairs.push(["Status", colorStatus(taskStatus)])
-  if (proposalStatus && proposalStatus !== taskStatus) {
-    pairs.push(["Proposal Status", colorStatus(proposalStatus)])
-  } else if (!taskStatus && proposalStatus) {
-    pairs.push(["Status", colorStatus(proposalStatus)])
+  if (mode === "update" && Object.hasOwn(body, "sample_query")) {
+    throw new Error("update run does not support sample_query")
   }
-  if (typeof data["proposal_id"] === "string") pairs.push(["Proposal ID", data["proposal_id"]])
-  const unassignedIds = Array.isArray(proposal["unassigned_ids"])
-    ? proposal["unassigned_ids"]
-    : Array.isArray(data["unassigned_ids"])
-      ? data["unassigned_ids"]
-      : undefined
-  if (unassignedIds !== undefined) {
-    pairs.push(["Unassigned", String(unassignedIds.length)])
-  } else if (Array.isArray(proposal["members"])) {
-    const excludedCount = proposal["members"].filter((m) => {
-      const rec = asRecord(m)
-      return rec["excluded_reason"] !== null && rec["excluded_reason"] !== undefined
-    }).length
-    if (excludedCount > 0) {
-      pairs.push(["Excluded", String(excludedCount)])
+  // Build and update default to an empty tuple. Grouping treats [] as an explicit, invalid source.
+  const hasIds = Array.isArray(ids) && (grouping || ids.length > 0)
+  if ([hasIds, query != null, snapshot != null].filter(Boolean).length !== 1) {
+    const sources = mode === "update" ? "sample_ids or snapshot_id" : "sample_ids, sample_query or snapshot_id"
+    throw new Error(`Provide exactly one of ${sources} via --sample-ids or --input/--file`)
+  }
+  if (hasIds && (ids.length < (grouping ? 2 : 1) || ids.length > 500 || new Set(ids).size !== ids.length)) {
+    throw new Error(`Provide ${grouping ? 2 : 1}..500 unique sample_ids`)
+  }
+  if (mode === "build") {
+    const selectors = [body.grouping_task_id, body.candidate_k, body.group_id].filter(v => v != null)
+    if (selectors.length && (selectors.length !== 3 || snapshot == null)) {
+      throw new Error("To build one group, provide snapshot_id, grouping_task_id, candidate_k and group_id together")
     }
   }
-  if (typeof proposal["explanation"] === "string" && proposal["explanation"]) {
-    pairs.push(["Explanation", truncate(proposal["explanation"], 120)])
+}
+
+interface GroupingOptions {
+  sampleIds?: string[]
+  request?: string
+  focusDimensions?: string[]
+  targetClusterCount?: string
+  tagIds?: string[]
+  allowOutliers?: boolean | string
+  input?: string
+  file?: string
+}
+
+function groupingOptions(command: Command): Command {
+  return command
+    .option("--sample-ids <ids...>", "2..500 sample UUIDs, or use sample_query or snapshot_id in JSON")
+    .option("--request <text>", "Natural-language grouping direction")
+    .option("--focus-dimensions <dims...>", "Focus dimensions (up to 8)")
+    .option("--target-cluster-count <n>", "Target number of clusters (2..20)")
+    .option("--tag-ids <ids...>", "Tag UUIDs (up to 20)")
+    .option("--allow-outliers [bool]", "Allow outliers (true/false)")
+    .option("--input <json>", "Grouping request JSON string")
+    .option("--file <path>", "Path to request JSON file (use '-' for stdin)")
+}
+
+function groupingBody(opts: GroupingOptions): Record<string, unknown> {
+  const body = readJsonInput(opts) ?? {}
+  const ids = normalizeIdList(opts.sampleIds)
+  if (ids.length) body.sample_ids = ids
+  if (opts.request !== undefined) body.request = opts.request
+  if (opts.focusDimensions?.length) body.focus_dimensions = opts.focusDimensions
+  if (opts.targetClusterCount !== undefined) {
+    body.target_cluster_count = parseIntRange(opts.targetClusterCount, "--target-cluster-count", 2, 20)
   }
-  if (pairs.length > 0) printKeyValue(pairs)
+  const tagIds = normalizeIdList(opts.tagIds)
+  if (tagIds.length) body.tag_ids = tagIds
+  const allowOutliers = parseOptionalBoolean(opts.allowOutliers, "--allow-outliers")
+  if (allowOutliers !== undefined) body.allow_outliers = allowOutliers
+  validateSource(body, "grouping")
+  if ((body.sample_limit != null || body.sample_strategy != null) && body.sample_query == null) {
+    throw new Error("sample_limit and sample_strategy require sample_query")
+  }
+  if (body.sample_strategy != null && body.sample_limit == null) throw new Error("sample_strategy requires sample_limit")
+  return body
+}
 
-  const groups =
-    Array.isArray(proposal["groups"]) && proposal["groups"].length > 0
-      ? proposal["groups"]
-      : Array.isArray(data["groups"]) && data["groups"].length > 0
-        ? data["groups"]
-        : Array.isArray(proposal["archetypes"]) && proposal["archetypes"].length > 0
-          ? proposal["archetypes"]
-          : Array.isArray(data["archetypes"]) && data["archetypes"].length > 0
-            ? data["archetypes"]
-            : []
+function printGroupingDetail(data: GroupingDetail): void {
+  const { proposal } = data
+  const pairs: Array<[string, string]> = [["Task ID", data.task_id], ["Status", colorStatus(data.status)]]
+  if (data.snapshot_id) pairs.push(["Snapshot ID", data.snapshot_id])
+  if (!proposal) return printKeyValue(pairs)
 
-  if (groups.length > 0) {
-    process.stdout.write("\n")
-    printData(
-      ["Group", "Name", "Samples", "Description"],
-      groups.map((group, idx) => {
-        const g = asRecord(group)
-        const groupId =
-          typeof g["group_id"] === "string" && g["group_id"]
-            ? g["group_id"]
-            : typeof g["archetype_id"] === "string" && g["archetype_id"]
-              ? g["archetype_id"]
-              : String(idx + 1)
-        const sampleCount = Array.isArray(g["member_ids"])
-          ? g["member_ids"].length
-          : Array.isArray(g["sample_ids"])
-            ? g["sample_ids"].length
-            : g["sample_count"]
-        return [
-          groupId,
-          truncate(g["name"] ?? g["label"] ?? g["title"] ?? "-", 36),
-          sampleCount !== undefined ? String(sampleCount) : "-",
-          truncate(g["description"] ?? g["summary"] ?? g["rationale"] ?? "-", 60),
-        ]
-      }),
-      data,
-    )
-  } else if (pairs.length === 0) {
-    printObjectSummary(data)
+  if (proposal.status !== data.status) pairs.push(["Proposal Status", colorStatus(proposal.status)])
+  const sharded = "candidates" in proposal
+  const proposalId = data.proposal_id ?? (sharded ? proposal.proposal_id : null)
+  if (proposalId) pairs.push(["Proposal ID", proposalId])
+  if (proposal.explanation) pairs.push(["Explanation", truncate(proposal.explanation, 120)])
+
+  if (sharded) {
+    const selected = proposal.candidates.find(c => c.k === proposal.recommended_k)
+    pairs.push(["Recommended K", String(proposal.recommended_k)])
+    if (selected) pairs.push(["Pending", String(selected.pending_count)])
+    printKeyValue(pairs)
+    if (!selected?.groups.length) {
+      process.stdout.write("No groups available for the recommended candidate.\n")
+      return
+    }
+    printData(["Group", "Name", "Samples", "Definition"], selected.groups.map(g => [
+      g.group_id, truncate(g.name, 36), String(g.size), truncate(g.definition, 60),
+    ]))
+    return
+  }
+
+  const excluded = proposal.members?.filter(m => m.excluded_reason != null).length
+  if (proposal.unassigned_ids) pairs.push(["Unassigned", String(proposal.unassigned_ids.length)])
+  else if (excluded) pairs.push(["Excluded", String(excluded)])
+  printKeyValue(pairs)
+  if (proposal.groups?.length) {
+    printData(["Group", "Name", "Samples"], proposal.groups.map(g => [
+      g.group_id, truncate(g.name, 36), String(g.member_ids.length),
+    ]))
+  } else if (proposal.archetypes?.length) {
+    printData(["Archetype", "Name", "Summary"], proposal.archetypes.map(a => [
+      a.archetype_id, truncate(a.name, 36), truncate(a.summary, 60),
+    ]))
   }
 }
 
 export function registerPersonaLifecycleCommands(persona: Command): void {
   // ── persona build ────────────────────────────────────────
 
-  persona
-    .command("build")
+  taskCommand(persona, "build")
     .description("Build a new persona from samples (async task)")
     .option("--name <name>", "Persona name")
-    .option("--sample-ids <ids...>", "Sample UUIDs (space or comma separated)")
+    .option("--sample-ids <ids...>", "Sample UUIDs, or use sample_query or snapshot_id in JSON")
     .option("--purpose <text>", "Build brief purpose")
     .option("--focus <text>", "Build brief focus")
     .option("--input <json>", "Full BuildRequest JSON string")
     .option("--file <path>", "Path to BuildRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for the build task to reach a terminal state")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(async (opts: TaskOptions & {
       name?: string
       sampleIds?: string[]
       purpose?: string
@@ -145,10 +150,6 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
       input?: string
       file?: string
       idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
       try {
         const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
@@ -162,45 +163,8 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         if (typeof body["name"] !== "string" || !body["name"].trim()) {
           throw new Error("--name (or name in --input/--file) is required")
         }
-        const hasSampleIds = Array.isArray(body["sample_ids"]) && body["sample_ids"].length > 0
-        const hasSampleQuery = body["sample_query"] !== undefined && body["sample_query"] !== null
-        if (hasSampleIds && hasSampleQuery) {
-          throw new Error("sample_ids and sample_query cannot be used together")
-        }
-        if (!hasSampleIds && !hasSampleQuery) {
-          throw new Error("Provide --sample-ids <ids...> or sample_query in --input/--file")
-        }
-
-        const waitOpts = opts.wait ? resolveWaitOptions(opts) : undefined
-        const client = getClient()
-        const accepted = await client.post<AsyncTaskAccepted>("/personas/builds", body)
-
-        if (opts.wait) {
-          const taskId = extractTaskId(accepted)
-          const task = await waitForPersonaTask(client, taskId, waitOpts)
-          if (opts.json) {
-            printJsonDocument(task)
-            return
-          }
-          success(`Persona build task ${taskId} ${task.status}`)
-          printTaskSummary(task)
-          return
-        }
-
-        if (opts.json) {
-          printJsonDocument(accepted)
-          return
-        }
-        const taskId = accepted.task_id ?? accepted.id ?? "-"
-        success(`Persona build queued: ${taskId}`)
-        printKeyValue([
-          ["Task ID", taskId],
-          ...(accepted.persona_id ? [["Persona ID", accepted.persona_id] as [string, string]] : []),
-          ["Status", colorStatus(accepted.status ?? "queued")],
-        ])
-        if (taskId !== "-") {
-          info(`Check progress: mizzen-cli persona task get ${taskId}`)
-        }
+        validateSource(body, "build")
+        await submitPersonaTask("/personas/builds", body, opts, "Persona build")
       } catch (err) {
         handleError(err)
       }
@@ -239,7 +203,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         const params: QueryParams = {}
         if (opts.includeSources) params["include_sources"] = true
 
-        const data = await getClient().post<Record<string, unknown>>(
+        const data = await getClient().post<UpdatePreviewResponse>(
           `/personas/${encodeURIComponent(personaId)}/updates/preview`,
           body,
           { params },
@@ -249,37 +213,29 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
           return
         }
 
-        const pairs: Array<[string, string]> = []
-        if (typeof data["base_version_id"] === "string") pairs.push(["Base Version", data["base_version_id"]])
-        if (Array.isArray(data["sample_ids"])) pairs.push(["Final Samples", String(data["sample_ids"].length)])
-        if (Array.isArray(data["added_ids"])) pairs.push(["Added", String(data["added_ids"].length)])
-        if (Array.isArray(data["removed_ids"])) pairs.push(["Removed", String(data["removed_ids"].length)])
-        if (Array.isArray(data["manual_ids"])) pairs.push(["Manual", String(data["manual_ids"].length)])
-        if (pairs.length > 0) {
-          printKeyValue(pairs)
-        } else {
-          printObjectSummary(data)
-        }
+        const pairs: Array<[string, string]> = [["Base Version", data.base_version_id]]
+        if (data.snapshot_id) pairs.push(["Snapshot ID", data.snapshot_id])
+        printKeyValue([...pairs,
+          ["Final Samples", String(data.total_sample_count ?? data.sample_ids.length)],
+          ["Added", String(data.added_ids.length)],
+          ["Removed", String(data.removed_ids.length)],
+          ["Manual", String(data.manual_ids.length)],
+        ])
       } catch (err) {
         handleError(err)
       }
     })
 
-  update
-    .command("run <persona-id>")
+  taskCommand(update, "run <persona-id>")
     .description("Run a persona update task (async)")
     .option("--base-version <version-id>", "Base version UUID")
-    .option("--sample-ids <ids...>", "Target sample UUIDs (space or comma separated)")
+    .option("--sample-ids <ids...>", "Target sample UUIDs, or use snapshot_id in JSON")
     .option("--purpose <text>", "Update brief purpose")
     .option("--focus <text>", "Update brief focus")
     .option("--input <json>", "Full UpdateRequest JSON string")
     .option("--file <path>", "Path to UpdateRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for the update task to reach a terminal state")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (personaId: string, opts: {
+    .action(async (personaId: string, opts: TaskOptions & {
       baseVersion?: string
       sampleIds?: string[]
       purpose?: string
@@ -287,10 +243,6 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
       input?: string
       file?: string
       idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
       try {
         const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
@@ -304,40 +256,8 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
         if (typeof body["base_version_id"] !== "string" || !body["base_version_id"].trim()) {
           throw new Error("--base-version (or base_version_id in --input/--file) is required")
         }
-        if (!Array.isArray(body["sample_ids"]) || body["sample_ids"].length === 0) {
-          throw new Error("--sample-ids (or sample_ids in --input/--file) is required")
-        }
-
-        const waitOpts = opts.wait ? resolveWaitOptions(opts) : undefined
-        const client = getClient()
-        const accepted = await client.post<AsyncTaskAccepted>(`/personas/${encodeURIComponent(personaId)}/updates`, body)
-
-        if (opts.wait) {
-          const taskId = extractTaskId(accepted)
-          const task = await waitForPersonaTask(client, taskId, waitOpts)
-          if (opts.json) {
-            printJsonDocument(task)
-            return
-          }
-          success(`Persona update task ${taskId} ${task.status}`)
-          printTaskSummary(task)
-          return
-        }
-
-        if (opts.json) {
-          printJsonDocument(accepted)
-          return
-        }
-        const taskId = accepted.task_id ?? accepted.id ?? "-"
-        success(`Persona update queued: ${taskId}`)
-        printKeyValue([
-          ["Persona ID", accepted.persona_id ?? personaId],
-          ["Task ID", taskId],
-          ["Status", colorStatus(accepted.status ?? "queued")],
-        ])
-        if (taskId !== "-") {
-          info(`Check progress: mizzen-cli persona task get ${taskId}`)
-        }
+        validateSource(body, "update")
+        await submitPersonaTask(`/personas/${encodeURIComponent(personaId)}/updates`, body, opts, "Persona update")
       } catch (err) {
         handleError(err)
       }
@@ -349,204 +269,54 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
     .command("grouping")
     .description("Explore archetypes and run automated sample grouping")
 
-  grouping
-    .command("explore")
+  groupingOptions(grouping.command("explore"))
     .description("Explore archetype clusters synchronously (180s timeout)")
-    .option("--sample-ids <ids...>", "Sample UUIDs (2..500, mutually exclusive with sample_query)")
-    .option("--focus-dimensions <dims...>", "Focus dimensions (up to 8)")
-    .option("--target-cluster-count <n>", "Target number of clusters (2..8)")
-    .option("--tag-ids <ids...>", "Tag UUIDs (up to 20)")
-    .option("--request <text>", "Natural-language grouping direction")
-    .option("--allow-outliers [bool]", "Allow outliers (true/false)")
-    .option("--input <json>", "Full ExploreArchetypesRequest JSON string")
-    .option("--file <path>", "Path to ExploreArchetypesRequest JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
-    .action(async (opts: {
-      sampleIds?: string[]
-      focusDimensions?: string[]
-      targetClusterCount?: string
-      tagIds?: string[]
-      request?: string
-      allowOutliers?: boolean | string
-      input?: string
-      file?: string
-      json?: boolean
-    }) => {
+    .action(async (opts: GroupingOptions & { json?: boolean }) => {
       try {
-        const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
-        const sampleIds = normalizeIdList(opts.sampleIds)
-        if (sampleIds.length > 0) body["sample_ids"] = sampleIds
-        if (opts.focusDimensions && opts.focusDimensions.length > 0) {
-          body["focus_dimensions"] = opts.focusDimensions
-        }
-        if (opts.targetClusterCount !== undefined) {
-          body["target_cluster_count"] = parseIntRange(opts.targetClusterCount, "--target-cluster-count", 2, 8)
-        }
-        const tagIds = normalizeIdList(opts.tagIds)
-        if (tagIds.length > 0) body["tag_ids"] = tagIds
-        if (opts.request !== undefined) body["request"] = opts.request
-        const allowOutliers = parseOptionalBoolean(opts.allowOutliers, "--allow-outliers")
-        if (allowOutliers !== undefined) body["allow_outliers"] = allowOutliers
-
-        const hasSampleIds = Array.isArray(body["sample_ids"]) && body["sample_ids"].length > 0
-        const hasSampleQuery = body["sample_query"] !== undefined && body["sample_query"] !== null
-        if (hasSampleIds && hasSampleQuery) {
-          throw new Error("sample_ids and sample_query cannot be used together")
-        }
-        if (!hasSampleIds && !hasSampleQuery) {
-          throw new Error("Provide --sample-ids <ids...> or sample_query in --input/--file")
-        }
-
-        const data = await getClient().post<Record<string, unknown>>(
-          "/personas/grouping/explore",
-          body,
-          { timeoutMs: GROUPING_EXPLORE_TIMEOUT_MS },
-        )
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
-
-        const headerPairs: Array<[string, string]> = []
-        if (typeof data["status"] === "string") headerPairs.push(["Status", colorStatus(data["status"])])
-        if (typeof data["total_samples"] === "number") headerPairs.push(["Total Samples", String(data["total_samples"])])
-        if (typeof data["sampled_count"] === "number") headerPairs.push(["Sampled", String(data["sampled_count"])])
-        if (Array.isArray(data["dimensions_used"]) && data["dimensions_used"].length > 0) {
-          headerPairs.push(["Dimensions", data["dimensions_used"].join(", ")])
-        }
-        if (typeof data["estimated_outlier_count"] === "number") {
-          headerPairs.push(["Est. Outliers", String(data["estimated_outlier_count"])])
-        }
-        if (typeof data["rationale"] === "string" && data["rationale"]) {
-          headerPairs.push(["Rationale", truncate(data["rationale"], 120)])
-        }
-        if (headerPairs.length > 0) printKeyValue(headerPairs)
-
-        const archetypes = asList<Record<string, unknown>>(data["archetypes"] ?? data["groups"] ?? data)
-        if (archetypes.length > 0) {
-          if (headerPairs.length > 0) process.stdout.write("\n")
-          printData(
-            ["ID", "Name", "Est. Count", "Summary"],
-            archetypes.map((item, idx) => [
-              String(item["archetype_id"] ?? idx + 1),
-              truncate(item["name"] ?? item["label"] ?? item["title"] ?? "-", 32),
-              item["estimated_total_count"] !== undefined
-                ? String(item["estimated_total_count"])
-                : item["estimated_count_in_sample"] !== undefined
-                  ? String(item["estimated_count_in_sample"])
-                  : "-",
-              truncate(item["summary"] ?? item["description"] ?? formatSimpleValue(item["dimensions"]), 68),
-            ]),
-            data,
-          )
-        } else if (headerPairs.length === 0) {
-          printObjectSummary(data)
+        const data = await getClient().post<ExploreResult>("/personas/grouping/explore", groupingBody(opts), {
+          timeoutMs: GROUPING_EXPLORE_TIMEOUT_MS,
+        })
+        if (opts.json) return printJsonDocument(data)
+        const pairs: Array<[string, string]> = [
+          ["Status", colorStatus(data.status)],
+          ["Total Samples", String(data.total_samples)],
+          ["Sampled", String(data.sampled_count)],
+          ["Est. Outliers", String(data.estimated_outlier_count)],
+        ]
+        if (data.dimensions_used.length) pairs.push(["Dimensions", data.dimensions_used.join(", ")])
+        if (data.rationale) pairs.push(["Rationale", truncate(data.rationale, 120)])
+        printKeyValue(pairs)
+        if (data.archetypes.length) {
+          printData(["ID", "Name", "Est. Count", "Summary"], data.archetypes.map(a => [
+            a.archetype_id, truncate(a.name, 32), String(a.estimated_total_count), truncate(a.summary, 68),
+          ]))
         }
       } catch (err) {
         handleError(err)
       }
     })
 
-  grouping
-    .command("start")
-    .description("Start an async sample grouping job")
-    .option("--request <text>", "Natural-language grouping request")
-    .option("--sample-ids <ids...>", "Sample UUIDs (space or comma separated)")
+  groupingOptions(taskCommand(grouping, "start", "Wait for grouping and fetch the proposal"))
+    .description("Start grouping. A snapshot_id enables automatic exploration")
     .option("--auto-explore", "Automatically explore archetypes before grouping")
-    .option("--tag-ids <ids...>", "Tag UUIDs (up to 20)")
-    .option("--focus-dimensions <dims...>", "Focus dimensions (up to 8)")
-    .option("--target-cluster-count <n>", "Target number of clusters (2..8)")
-    .option("--allow-outliers [bool]", "Allow outliers (true/false)")
-    .option("--input <json>", "Full GroupingRequest JSON string")
-    .option("--file <path>", "Path to GroupingRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for grouping to finish and fetch the grouping proposal")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (opts: {
-      request?: string
-      sampleIds?: string[]
-      autoExplore?: boolean
-      tagIds?: string[]
-      focusDimensions?: string[]
-      targetClusterCount?: string
-      allowOutliers?: boolean | string
-      input?: string
-      file?: string
-      idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
-    }) => {
+    .action(async (opts: GroupingOptions & TaskOptions & { autoExplore?: boolean; idempotencyKey?: string }) => {
       try {
-        const body: Record<string, unknown> = { ...(readJsonInput(opts) ?? {}) }
-        if (opts.request !== undefined) body["request"] = opts.request
-        const sampleIds = normalizeIdList(opts.sampleIds)
-        if (sampleIds.length > 0) body["sample_ids"] = sampleIds
-        if (opts.autoExplore) body["auto_explore"] = true
-        const tagIds = normalizeIdList(opts.tagIds)
-        if (tagIds.length > 0) body["tag_ids"] = tagIds
-        if (opts.focusDimensions && opts.focusDimensions.length > 0) {
-          body["focus_dimensions"] = opts.focusDimensions
+        const body = groupingBody(opts)
+        if (opts.autoExplore) body.auto_explore = true
+        body.idempotency_key = resolveIdempotencyKey(opts.idempotencyKey, body)
+        if (body.snapshot_id != null && body.confirmed_archetypes != null) {
+          throw new Error("snapshot_id cannot be used with confirmed_archetypes")
         }
-        if (opts.targetClusterCount !== undefined) {
-          body["target_cluster_count"] = parseIntRange(opts.targetClusterCount, "--target-cluster-count", 2, 8)
+        const confirmed = Array.isArray(body.confirmed_archetypes) && body.confirmed_archetypes.length
+        const request = typeof body.request === "string" && body.request.trim()
+        if (!body.snapshot_id && !confirmed && body.auto_explore !== true && !request) {
+          throw new Error("Provide --request, --auto-explore, snapshot_id or confirmed_archetypes")
         }
-        const allowOutliers = parseOptionalBoolean(opts.allowOutliers, "--allow-outliers")
-        if (allowOutliers !== undefined) body["allow_outliers"] = allowOutliers
-        body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
-
-        const hasSampleIds = Array.isArray(body["sample_ids"]) && body["sample_ids"].length > 0
-        const hasSampleQuery = body["sample_query"] !== undefined && body["sample_query"] !== null
-        if (hasSampleIds && hasSampleQuery) {
-          throw new Error("sample_ids and sample_query cannot be used together")
-        }
-        if (!hasSampleIds && !hasSampleQuery) {
-          throw new Error("Provide --sample-ids <ids...> or sample_query in --input/--file")
-        }
-        const hasConfirmed = Array.isArray(body["confirmed_archetypes"]) && body["confirmed_archetypes"].length > 0
-        const hasAutoExplore = body["auto_explore"] === true
-        const hasRequest = typeof body["request"] === "string" && body["request"].trim().length > 0
-        if (!hasConfirmed && !hasAutoExplore && !hasRequest) {
-          throw new Error("Provide at least one of --request, --auto-explore, or confirmed_archetypes in --input/--file")
-        }
-
-        const waitOpts = opts.wait ? resolveWaitOptions(opts) : undefined
-        const client = getClient()
-        const accepted = await client.post<AsyncTaskAccepted>("/personas/grouping", body)
-
-        if (opts.wait) {
-          const taskId = extractTaskId(accepted)
-          await waitForPersonaTask(client, taskId, waitOpts)
-          const rawProposal = await client.get<Record<string, unknown>>(`/personas/grouping/${encodeURIComponent(taskId)}`)
-          const proposal =
-            rawProposal && typeof rawProposal === "object" && !Array.isArray(rawProposal) && !Object.hasOwn(rawProposal, "task_id")
-              ? { task_id: taskId, ...rawProposal }
-              : rawProposal
-          if (opts.json) {
-            printJsonDocument(proposal)
-            return
-          }
-          success(`Grouping task ${taskId} finished`)
-          printGroupingDetail(proposal)
-          return
-        }
-
-        if (opts.json) {
-          printJsonDocument(accepted)
-          return
-        }
-        const taskId = accepted.task_id ?? accepted.id ?? "-"
-        success(`Grouping task queued: ${taskId}`)
-        printKeyValue([
-          ["Task ID", taskId],
-          ["Status", colorStatus(accepted.status ?? "queued")],
-        ])
-        if (taskId !== "-") {
-          info(`Inspect proposal when ready: mizzen-cli persona grouping get ${taskId}`)
-        }
+        await submitPersonaTask("/personas/grouping", body, opts, "Grouping task", {
+          command: "grouping", render: printGroupingDetail,
+        })
       } catch (err) {
         handleError(err)
       }
@@ -558,7 +328,7 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
     .option("--json", "Output raw JSON")
     .action(async (taskId: string, opts: { json?: boolean }) => {
       try {
-        const data = await getClient().get<Record<string, unknown>>(`/personas/grouping/${encodeURIComponent(taskId)}`)
+        const data = await getClient().get<GroupingDetail>(`/personas/grouping/${encodeURIComponent(taskId)}`)
         if (opts.json) {
           printJsonDocument(data)
           return
@@ -569,52 +339,22 @@ export function registerPersonaLifecycleCommands(persona: Command): void {
       }
     })
 
-  grouping
-    .command("confirm <task-id>")
+  taskCommand(grouping, "confirm <task-id>", "Wait for the batch build task")
     .description("Confirm a grouping proposal and trigger batch persona build (async)")
-    .option("--input <json>", "Grouping confirmation JSON string ({ proposal_id, groups, unassigned_ids?, brief? })")
+    .option("--input <json>", "V1: proposal_id, groups[{group_id,name,member_ids}], unassigned_ids? | S9 V2: proposal_version=2, proposal_id, candidate_k, overrides?")
     .option("--file <path>", "Path to grouping confirmation JSON file (use '-' for stdin)")
-    .option("--wait", "Wait for the resulting batch build task to finish")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (taskId: string, opts: {
+    .addHelpText("after", `
+Use grouping get <task-id> --json first. Replace placeholders with the full 64-character proposal ID and actual UUIDs.
+V1: {"proposal_id":"<hash>","groups":[{"group_id":"G01","name":"A","member_ids":["<uuid>"]}],"unassigned_ids":[]}
+S9: {"proposal_version":2,"proposal_id":"<hash>","candidate_k":2}
+Use the materialized recommended_k for S9. Requires a V2-capable Open API.`)
+    .action(async (taskId: string, opts: TaskOptions & {
       input?: string
       file?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
       try {
         const body = readJsonInput(opts, { required: true })!
-        const waitOpts = opts.wait ? resolveWaitOptions(opts) : undefined
-        const client = getClient()
-        const accepted = await client.post<AsyncTaskAccepted>(`/personas/grouping/${encodeURIComponent(taskId)}/confirm`, body)
-
-        if (opts.wait) {
-          const followUpTaskId = extractTaskId(accepted)
-          const task = await waitForPersonaTask(client, followUpTaskId, waitOpts)
-          if (opts.json) {
-            printJsonDocument(task)
-            return
-          }
-          success(`Grouping build task ${followUpTaskId} ${task.status}`)
-          printTaskSummary(task)
-          return
-        }
-
-        if (opts.json) {
-          printJsonDocument(accepted)
-          return
-        }
-        const followUpTaskId = extractTaskId(accepted)
-        success(`Grouping confirmed; batch build queued: ${followUpTaskId}`)
-        printKeyValue([
-          ["Task ID", followUpTaskId],
-          ["Status", colorStatus(accepted.status ?? "queued")],
-        ])
-        info(`Check progress: mizzen-cli persona task get ${followUpTaskId}`)
+        await submitPersonaTask(`/personas/grouping/${encodeURIComponent(taskId)}/confirm`, body, opts, "Grouping build")
       } catch (err) {
         handleError(err)
       }

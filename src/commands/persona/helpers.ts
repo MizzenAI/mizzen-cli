@@ -1,39 +1,14 @@
 import { randomUUID } from "node:crypto"
-import { readFileSync, statSync } from "node:fs"
-import { basename, extname } from "node:path"
-import { ApiError, getClient, UpgradeRequiredError, type MizzenClient } from "../../client"
+import { readFileSync } from "node:fs"
+import { ApiError, UpgradeRequiredError, type MizzenClient } from "../../client"
 import { printKeyValue } from "../../output"
 import type {
-  AsyncTaskAccepted,
-  AttachmentRef,
   BuildBrief,
   PersonaTask,
-  SignedAttachmentResponse,
 } from "./types"
 
 export const DEFAULT_POLL_INTERVAL_SECONDS = 2
 export const DEFAULT_WAIT_TIMEOUT_SECONDS = 600
-export const MAX_PERSONA_ATTACHMENT_BYTES = 20 * 1024 * 1024
-const ATTACHMENT_UPLOAD_TIMEOUT_MS = 10 * 60 * 1000
-
-export const PERSONA_ATTACHMENT_MEDIA_TYPES: Record<string, string> = {
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-  ".mp3": "audio/mpeg",
-  ".m4a": "audio/mp4",
-  ".wav": "audio/wav",
-  ".webm": "audio/webm",
-  ".pdf": "application/pdf",
-  ".doc": "application/msword",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  ".txt": "text/plain",
-  ".csv": "text/csv",
-  ".md": "text/markdown",
-}
 
 const TASK_SUCCESS_STATUSES = new Set(["succeeded", "completed", "awaiting_confirmation"])
 const TASK_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled"])
@@ -41,35 +16,8 @@ const TRANSIENT_POLL_STATUSES = new Set([0, 429, 502, 503, 504])
 const DEFAULT_POLL_MAX_RETRIES = 4
 const DEFAULT_POLL_RETRY_BACKOFF_BASE_MS = 1_000
 
-function formatNetworkErrorMessage(err: unknown): string {
-  if (!(err instanceof Error)) return String(err)
-  const cause = (err as Error & { cause?: unknown }).cause
-  if (cause instanceof Error) {
-    const code = (cause as Error & { code?: unknown }).code
-    const parts = [
-      typeof code === "string" && code ? code : undefined,
-      cause.message && cause.message !== err.message ? cause.message : undefined,
-    ].filter(Boolean)
-    if (parts.length > 0) return `${err.message} (${parts.join(": ")})`
-  } else if (cause && typeof cause === "object") {
-    const rec = cause as Record<string, unknown>
-    const code = typeof rec["code"] === "string" ? rec["code"] : undefined
-    const msg = typeof rec["message"] === "string" ? rec["message"] : undefined
-    const parts = [code, msg].filter(Boolean)
-    if (parts.length > 0) return `${err.message} (${parts.join(": ")})`
-  } else if (typeof cause === "string" && cause) {
-    return `${err.message} (${cause})`
-  }
-  return err.message
-}
-
 function isTransientPollError(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    return TRANSIENT_POLL_STATUSES.has(err.status)
-  }
-  if (err instanceof TypeError) return true
-  if (err instanceof Error && err.name === "NetworkError") return true
-  return false
+  return err instanceof ApiError && TRANSIENT_POLL_STATUSES.has(err.status)
 }
 
 function formatPollErrorSummary(err: unknown): string {
@@ -249,115 +197,6 @@ export function buildBriefObject(
   return { purpose, focus }
 }
 
-export function resolvePersonaAttachmentMediaType(filePath: string): string {
-  const ext = extname(filePath).toLowerCase()
-  const mediaType = PERSONA_ATTACHMENT_MEDIA_TYPES[ext]
-  if (!mediaType) {
-    const supported = Object.keys(PERSONA_ATTACHMENT_MEDIA_TYPES).join(", ")
-    throw new Error(`Unsupported attachment file type: ${filePath} (supported: ${supported})`)
-  }
-  return mediaType
-}
-
-export function validatePersonaAttachmentFile(filePath: string): {
-  filename: string
-  mediaType: string
-  size: number
-} {
-  const mediaType = resolvePersonaAttachmentMediaType(filePath)
-  const stat = statSync(filePath)
-  if (!stat.isFile()) {
-    throw new Error(`Attachment path is not a file: ${filePath}`)
-  }
-  if (stat.size === 0) {
-    throw new Error(`Attachment file is empty: ${filePath}`)
-  }
-  if (stat.size > MAX_PERSONA_ATTACHMENT_BYTES) {
-    const mb = (stat.size / (1024 * 1024)).toFixed(2)
-    throw new Error(`Attachment exceeds 20MB limit: ${filePath} (${mb}MB)`)
-  }
-  return {
-    filename: basename(filePath),
-    mediaType,
-    size: stat.size,
-  }
-}
-
-export async function uploadPersonaAttachment(
-  filePath: string,
-  client: Pick<MizzenClient, "post"> = getClient(),
-): Promise<AttachmentRef> {
-  const { filename, mediaType } = validatePersonaAttachmentFile(filePath)
-  const bytes = readFileSync(filePath)
-  if (bytes.length === 0) {
-    throw new Error(`Attachment file is empty: ${filePath}`)
-  }
-  if (bytes.length > MAX_PERSONA_ATTACHMENT_BYTES) {
-    throw new Error(`Attachment exceeds 20MB limit: ${filePath}`)
-  }
-
-  const signed = await client.post<SignedAttachmentResponse>("/personas/attachments", {
-    filename,
-    media_type: mediaType,
-  })
-  if (!signed.uploadUrl || !signed.objectKey) {
-    throw new Error(`Invalid attachment sign response for ${filename}`)
-  }
-
-  let response: Response
-  try {
-    response = await fetch(signed.uploadUrl, {
-      method: "PUT",
-      headers: { "Content-Type": signed.contentType || mediaType },
-      body: bytes,
-      signal: AbortSignal.timeout(ATTACHMENT_UPLOAD_TIMEOUT_MS),
-    })
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") {
-      throw new Error(
-        `Attachment upload timed out for ${filename} after ${Math.round(ATTACHMENT_UPLOAD_TIMEOUT_MS / 1000)}s`,
-      )
-    }
-    throw new Error(
-      `Network error uploading attachment ${filename}: ${formatNetworkErrorMessage(err)}. `
-      + "Check your network connection or proxy settings and retry.",
-    )
-  }
-  if (!response.ok) {
-    const statusDetail = response.statusText ? ` ${response.statusText}` : ""
-    throw new Error(`Attachment upload failed for ${filename}: HTTP ${response.status}${statusDetail}`)
-  }
-
-  return {
-    filename,
-    media_type: mediaType,
-    object_key: signed.objectKey,
-  }
-}
-
-export async function uploadPersonaAttachments(
-  filePaths: string[],
-  client: Pick<MizzenClient, "post"> = getClient(),
-): Promise<AttachmentRef[]> {
-  // Pre-validate every file before signing any upload so invalid batches leave no orphan uploads.
-  for (const filePath of filePaths) {
-    validatePersonaAttachmentFile(filePath)
-  }
-  const refs: AttachmentRef[] = []
-  for (const filePath of filePaths) {
-    refs.push(await uploadPersonaAttachment(filePath, client))
-  }
-  return refs
-}
-
-export function extractTaskId(data: AsyncTaskAccepted | Record<string, unknown>): string {
-  const taskId = data["task_id"] ?? data["id"]
-  if (typeof taskId !== "string" || !taskId) {
-    throw new Error("Server response did not include a task_id")
-  }
-  return taskId
-}
-
 export function formatTaskProgress(progress: unknown): string {
   if (progress === null || progress === undefined) return "-"
   if (typeof progress === "number") {
@@ -410,26 +249,7 @@ export function formatTaskError(err: unknown): string | undefined {
 export interface WaitTaskOptions {
   pollIntervalMs?: number
   timeoutMs?: number
-  maxRetries?: number
-  retryBackoffBaseMs?: number
-  onProgress?: (task: PersonaTask) => void
   sleep?: (ms: number) => Promise<void>
-}
-
-export function resolveWaitOptions(opts: {
-  pollInterval?: string
-  waitTimeout?: string
-}): { pollIntervalMs: number; timeoutMs: number } {
-  const pollIntervalSeconds = opts.pollInterval !== undefined
-    ? parsePositiveNumber(opts.pollInterval, "--poll-interval")
-    : DEFAULT_POLL_INTERVAL_SECONDS
-  const timeoutSeconds = opts.waitTimeout !== undefined
-    ? parsePositiveNumber(opts.waitTimeout, "--wait-timeout")
-    : DEFAULT_WAIT_TIMEOUT_SECONDS
-  return {
-    pollIntervalMs: Math.round(pollIntervalSeconds * 1000),
-    timeoutMs: Math.round(timeoutSeconds * 1000),
-  }
 }
 
 export async function waitForPersonaTask(
@@ -439,16 +259,12 @@ export async function waitForPersonaTask(
 ): Promise<PersonaTask> {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_SECONDS * 1000
   const timeoutMs = options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_SECONDS * 1000
-  const maxRetries = options.maxRetries ?? DEFAULT_POLL_MAX_RETRIES
-  const retryBackoffBaseMs = options.retryBackoffBaseMs ?? DEFAULT_POLL_RETRY_BACKOFF_BASE_MS
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const deadline = Date.now() + timeoutMs
   let lastLine = ""
   let consecutiveTransientErrors = 0
 
-  if (!options.onProgress) {
-    process.stderr.write(`Waiting for persona task ${taskId}...\n`)
-  }
+  process.stderr.write(`Waiting for persona task ${taskId}...\n`)
 
   while (true) {
     const remaining = deadline - Date.now()
@@ -472,12 +288,12 @@ export async function waitForPersonaTask(
       if (isTransientPollError(err)) {
         consecutiveTransientErrors += 1
         const leftForRetry = deadline - Date.now()
-        if (consecutiveTransientErrors <= maxRetries && leftForRetry > 0) {
-          const backoffMs = Math.min(retryBackoffBaseMs * (2 ** (consecutiveTransientErrors - 1)), leftForRetry)
+        if (consecutiveTransientErrors <= DEFAULT_POLL_MAX_RETRIES && leftForRetry > 0) {
+          const backoffMs = Math.min(DEFAULT_POLL_RETRY_BACKOFF_BASE_MS * (2 ** (consecutiveTransientErrors - 1)), leftForRetry)
           const waitLabel = backoffMs >= 1000 ? `${Math.round(backoffMs / 1000)}s` : `${backoffMs}ms`
           process.stderr.write(
             `Task ${taskId}: transient poll error (${formatPollErrorSummary(err)}); `
-            + `retrying in ${waitLabel} (${consecutiveTransientErrors}/${maxRetries})...\n`,
+            + `retrying in ${waitLabel} (${consecutiveTransientErrors}/${DEFAULT_POLL_MAX_RETRIES})...\n`,
           )
           await sleep(backoffMs)
           continue
@@ -496,11 +312,7 @@ export async function waitForPersonaTask(
     const line = parts.join(" ")
     if (line !== lastLine) {
       lastLine = line
-      if (options.onProgress) {
-        options.onProgress(task)
-      } else {
-        process.stderr.write(`${line}\n`)
-      }
+      process.stderr.write(`${line}\n`)
     }
 
     const status = String(task.status).toLowerCase()
@@ -516,13 +328,7 @@ export async function waitForPersonaTask(
     }
 
     const leftBeforeSleep = deadline - Date.now()
-    if (leftBeforeSleep <= 0) {
-      throw new Error(
-        `Timed out waiting for persona task ${taskId} after ${Math.round(timeoutMs / 1000)}s. `
-        + `Check status later: mizzen-cli persona task get ${taskId}`,
-      )
-    }
-    await sleep(Math.min(pollIntervalMs, leftBeforeSleep))
+    if (leftBeforeSleep > 0) await sleep(Math.min(pollIntervalMs, leftBeforeSleep))
   }
 }
 
@@ -546,13 +352,9 @@ export function asRecord(value: unknown): Record<string, unknown> {
   return {}
 }
 
-export function asList<T = Record<string, unknown>>(value: unknown): T[] {
-  if (Array.isArray(value)) return value as T[]
-  if (value && typeof value === "object") {
-    const items = (value as Record<string, unknown>)["items"]
-    if (Array.isArray(items)) return items as T[]
-  }
-  return []
+export function requireList<T>(value: T[]): T[] {
+  if (!Array.isArray(value)) throw new Error("Expected a list in the Persona API response")
+  return value
 }
 
 export function formatSimpleValue(value: unknown): string {
@@ -569,7 +371,7 @@ export function formatSimpleValue(value: unknown): string {
   return JSON.stringify(value)
 }
 
-export function printObjectSummary(obj: Record<string, unknown>, maxFields = 16): void {
+export function printObjectSummary(obj: object, maxFields = 16): void {
   const pairs: Array<[string, string]> = []
   for (const [key, value] of Object.entries(obj)) {
     if (pairs.length >= maxFields) break

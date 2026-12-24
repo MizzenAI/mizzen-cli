@@ -106,7 +106,18 @@ mizzen-cli persona portrait <persona-id>
 # 自动分群（探索 → 启动分群 → 确认并批量构建）
 mizzen-cli persona grouping explore --sample-ids <s1> <s2> <s3> <s4> --target-cluster-count 2
 mizzen-cli persona grouping start --sample-ids <s1> <s2> <s3> <s4> --auto-explore --wait
-mizzen-cli persona grouping confirm <grouping-task-id> --file confirm.json --wait
+mizzen-cli persona grouping get <grouping-task-id> --json
+
+# S9 确认示例。替换 proposal_id 和 candidate_k，后者取有分组的推荐候选 k
+mizzen-cli persona grouping confirm <grouping-task-id> --input '{"proposal_version":2,"proposal_id":"<64字符哈希>","candidate_k":2}' --wait
+# 旧版 V1 确认示例。替换为完整分组，各组成员与未分配样本合计应覆盖全部样本且互不重复
+mizzen-cli persona grouping confirm <grouping-task-id> --input '{"proposal_id":"<64字符哈希>","groups":[{"group_id":"G01","name":"高频用户","member_ids":["<s1>","<s2>"]}],"unassigned_ids":[]}' --wait
+
+# 复用有效快照。update run 还需要当前基版及预览时使用的调整项
+mizzen-cli persona update preview <persona-id> --json
+mizzen-cli persona estimate --kind update --input '{"snapshot_id":"<snapshot-id>"}' --include-balance
+mizzen-cli persona update run <persona-id> --base-version <version-id> --input '{"snapshot_id":"<snapshot-id>"}' --wait
+mizzen-cli persona grouping start --input '{"snapshot_id":"<snapshot-id>"}' --target-cluster-count 9 --wait
 
 # 1v1 / 群聊对话与只读分享（Share URL 格式：<site_url>/persona/share#token=<token>，默认 https://mizzen.top/persona/share#token=<token>）
 mizzen-cli persona chat start <persona-id>
@@ -129,7 +140,9 @@ mizzen-cli persona research interview --project-id <research-project-id> --perso
 - **API Key 与环境**：API Key 需由工作空间 Owner / Admin 在 [Mizzen 工作区设置](https://mizzen.top) 中创建（`mk_` 前缀，仅展示一次），通过 `mizzen-cli auth set-key <your-api-key>` 保存到 `~/.mizzen/credentials.json`（也支持环境变量 `MIZZEN_API_KEY`）；默认连接 `https://api.mizzen.top`。只读工作空间不允许执行写入、构建、对话或研究命令。
 - **API Key 隔离与只读分享**：通过 CLI / API Key 创建的会话、批量研究与自动分群任务按 API Key 隔离，与 Web 控制台不互通（已发布的 Persona 资产在工作空间内共享可见）。如需向团队成员分享对话结果，请使用 `mizzen-cli persona chat share create <session-id> --turns <turn-id>` 生成只读分享链接（格式 `<site_url>/persona/share#token=<token>`，默认 `https://mizzen.top/persona/share#token=<token>`）。
 - **计费、估分与安全确认**：构建、更新、自动分群、批量研究和对话均消耗工作空间积分。大任务前建议先运行 `mizzen-cli persona estimate` 预估积分（注意：`--include-balance` 仅适用于 `build` / `update` / `grouping_confirm`，`grouping_start` 与 `research` 请改用 `mizzen-cli credits` 查询余额）；`persona disable` / `persona delete` 需显式传 `--yes` 确认。
-- **附件能力边界**：`persona attachment upload` 与 `--attach` 当前仅支持 15 类图片、音频和文档（`.jpg`/`.jpeg`/`.png`/`.webp`/`.mp3`/`.m4a`/`.wav`/`.webm`/`.pdf`/`.doc`/`.docx`/`.xlsx`/`.pptx`/`.txt`/`.csv`/`.md`，单文件 ≤ 20 MB，`.webm` 按音频处理），暂不支持 `.mp4` / `.mov` 视频直传。
+- **样本来源**　`build`、`grouping explore/start` 可用样本 ID、`sample_query` 或 `snapshot_id`，三选一。`update run` 只接受 ID 或快照。快照 ID 可从更新预览或分群结果获取，使用 `--input` 或 `--file` 提交。分群目标数范围为 2–20。
+- **受理与确认**　HTTP 202 只表示受理。幂等重放可能返回已有任务，用 `task get` 查询状态。分群任务成功后另看 `proposal.status`。仅对待确认的提案执行对应版本的确认。S9 使用 `proposal.recommended_k` 对应的非空分组，不能由人数推测成员。V2 需服务端 Open API 支持。
+- **附件**　`attachment upload`、`chat ask`、`research review` 支持 MP4、MOV 和视频 WebM，单视频 ≤100 MiB，服务端限制 180 秒。WebM 按轨道区分音视频。非视频附件 ≤20 MiB。聊天每轮最多 1 个视频，评测每对象最多 1 个、整任务最多 2 个，每次最多 16 个附件。`research ask` 仅可给 `--prompt` 附非视频文件。详见 [Persona 参考](skills/mizzen-cli/references/persona.md)。
 - **让 AI Agent 执行 Persona 研究**：安装 [Persona Skill（`skills/mizzen-cli/`）](https://github.com/MizzenAI/mizzen-cli/tree/main/skills/mizzen-cli) 后，可直接用自然语言驱动 Agent：
   ```
   "查看工作区里的样本，帮我先预估积分，确认后基于这些样本构建一个高频外卖白领 Persona"

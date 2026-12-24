@@ -10,6 +10,7 @@
 - **双优先输出**：所有 `persona` 命令默认输出简洁人类可读摘要/表格，全部支持 `--json`（除 `persona background set --json` 为避免污染动态映射键名而直接输出纯 JSON 外，其余通过 `printJsonDocument` 输出完整合法 JSON 并合并 `_notice`）；进度与提示统一写 `stderr`，`--json` 模式下 `stdout` 保持纯 JSON 且不向 `stderr` 打印多余成功提示。
 - **JSON 输入**：支持 `--input '<json>'` 或 `--file <path>`（`<path>` 为 `-` 时从 `stdin` 读取 JSON），两者互斥。
 - **幂等键**：`build`、`update run`、`grouping start`、`research plan/run/interview/ask/review` 自动生成 UUIDv4 `idempotency_key`（可用 `--idempotency-key` 覆盖）；`chat ask` 自动生成 UUIDv4 `request_id`（可用 `--request-id` 覆盖）。
+- **受理回执**　不加 `--wait` 时仅报告受理和返回的 ID，有实际状态才显示。幂等重放可返回旧任务 ID，请用 `task get` 查询进度。
 - **异步等待**：异步提交命令均支持 `--wait`、`--poll-interval <seconds>`（默认 `2`）、`--wait-timeout <seconds>`（默认 `600`）。轮询开始前会先在 `stderr` 打印 `Task ID`，遇瞬态错误（`429/502/503/504`/网络抖动）自动有界退避重试，最终失败或超时也会附带 `task_id` 与 `mizzen-cli persona task get <task-id>` 恢复指引。其中 `grouping start --wait --json` 与 `research run|interview|ask|review --wait --json` 会在拉取结果对象不含 `task_id` 时自动补带 `task_id`，便于直接串联 `task usage`、`research rounds`、`research material`、`grouping confirm` 等后续命令。
 
 ---
@@ -74,7 +75,9 @@ mizzen-cli persona estimate --input '<json>' [--json]
 mizzen-cli persona estimate --file estimate.json [--json]
 ```
 
-### `persona estimate --input` 全类型 JSON 模板
+### `persona estimate --input` JSON 模板
+
+`build`、`update`、`grouping_confirm` 可将 `sample_ids` 换成 `snapshot_id`。`grouping_start` 可传 `sample_count` 或 `snapshot_id`，同时传时按人数估算。样本搜索的 `SampleQuery` 不接受 `snapshot_id`。
 
 > **重要约束**：只有 `build`、`update`、`grouping_confirm` 支持 `include_balance` 字段（及 `--include-balance` 选项）；`grouping_start` 与 `research` 严格禁止该字段，请配合 `mizzen-cli credits` 查询余额。
 
@@ -165,8 +168,8 @@ mizzen-cli persona estimate --file estimate.json [--json]
   "conditions": [
     {
       "tag_id": "00000000-0000-4000-8000-000000000010",
-      "op": "in",
-      "values": ["25-34"]
+      "operator": "eq",
+      "value": "25-34"
     }
   ]
 }
@@ -215,9 +218,23 @@ mizzen-cli persona grouping get <task-id> [--json]
 mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>) [--wait] [--json]
 ```
 
+### 快照输入
+
+从 `update preview` 或 `grouping get` 的结果获取 `snapshot_id`，仅使用当前工作空间内有权限、已就绪且未过期的快照。Open API 不提供独立的创建快照命令。
+
+```bash
+mizzen-cli persona build --name "高频用户" --input '{"snapshot_id":"<snapshot-id>"}'
+mizzen-cli persona grouping explore --input '{"snapshot_id":"<snapshot-id>"}' --target-cluster-count 9
+mizzen-cli persona grouping start --input '{"snapshot_id":"<snapshot-id>"}' --wait
+mizzen-cli persona update run <persona-id> --base-version <version-id> --input '{"snapshot_id":"<snapshot-id>"}'
+```
+
+- 构建和更新可传 1–500 个唯一 ID，分群可传 2–500 个唯一 ID。更新仅接受样本 ID 或快照，需使用当前基版，预览时如有手动调整请一并传入 `adjustments`。
+- 用快照构建单个组时还需同时提供 `grouping_task_id`、`candidate_k` 和 `group_id`，省略全部三个字段将使用整张快照。
+
 ### `BuildRequest` JSON 模板
 
-> 后端 `BuildBrief` 严格校验 `extra=forbid` 且 `strict=True`，仅允许 `purpose` 与 `focus` 两个字符串键（均默认 `""`，最长 2000 字符）；`sample_ids` 与 `sample_query` 互斥二选一。
+> 后端 `BuildBrief` 严格校验 `extra=forbid` 且 `strict=True`，仅允许 `purpose` 与 `focus` 两个字符串键（均默认 `""`，最长 2000 字符）；`sample_ids`、`sample_query` 与 `snapshot_id` 三选一。
 
 ```json
 {
@@ -236,7 +253,7 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 
 ### `GroupingRequest` JSON 模板
 
-> 后端 `GroupingRequest` 严格校验 `extra=forbid` 且 `strict=True`：`sample_ids` 与 `sample_query` 互斥二选一；`confirmed_archetypes`、`auto_explore: true`、非空 `request` 三者至少提供其一；`target_cluster_count` 为 `2..8` 整数。
+分群探索和启动均从 `sample_ids`、`sample_query` 与 `snapshot_id` 中选一项，`target_cluster_count` 为 2–20 的整数。只有查询可指定 `sample_limit`，`sample_strategy` 还需搭配该上限。快照可单独启动自动探索，不可与 `confirmed_archetypes` 同传。用样本 ID 或查询启动时，至少提供有效的 `confirmed_archetypes`、`auto_explore: true` 或非空 `request` 之一。
 
 ```json
 {
@@ -254,7 +271,26 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 }
 ```
 
-### `GroupingConfirmation` JSON 模板
+### 分群确认
+
+先执行 `mizzen-cli persona grouping get <task-id> --json`。任务 `succeeded` 后仍需确认提案处于 `awaiting_confirmation`。下列两种请求择一保存为 `confirm.json`，替换所有示例值后用 `grouping confirm <task-id> --file confirm.json --wait` 提交。
+
+#### 分片 S9 / V2
+
+查找 `proposal.candidates` 中 `k === proposal.recommended_k` 的项，核对 `groups[].size`、`definition` 和 `pending_count`。若该项缺失或组为空，请勿确认。不可用首项、实际组数或猜测的成员代替 `candidate_k`。服务端 Open API 需支持 V2，旧版可能返回 422。可选 `overrides` 支持 `rename`、`drop_groups`、`merge`、`move_members`。
+
+```json
+{
+  "proposal_version": 2,
+  "proposal_id": "<64-char proposal_id from persona grouping get>",
+  "candidate_k": 2,
+  "overrides": {}
+}
+```
+
+#### 旧版 V1
+
+从 `proposal.groups` 取下列字段，不要回传展示用字段。所有成员与未分配样本必须互斥且覆盖完整样本集合。
 
 > 每组需包含 `group_id`（格式 `^G[0-9]{2,3}$`，如 `G01`）、`name`、`member_ids`；`proposal_id` 取自 `persona grouping get <task-id>` 返回的 64 位哈希字符串。
 
@@ -293,7 +329,10 @@ mizzen-cli persona grouping confirm <task-id> (--input '<json>' | --file <path>)
 
 ### 附件限制
 
-当前 CLI 附件上传（`persona attachment upload` / `--attach`）仅支持 **15 类非视频文件**，单文件非空且上限 **20MB**（`.webm` 按 `audio/webm` 音频处理，**暂不支持 `.mp4` / `.mov` 视频直传**）：
+每次最多 16 个附件，单文件非空，非视频 ≤20 MiB，视频 ≤100 MiB。WebM 从前 1 MiB 读取轨道，含视频轨时按视频处理，仅有音轨按音频处理，无法判断时拒绝上传。视频时长由服务端限制为 180 秒，实际支持取决于部署开关和聊天模式（r5 拒绝视频）。
+
+- `chat ask` 每轮最多 1 个视频。`research review` 每对象最多 1 个，无 `objects` 时顶层按一个对象，整任务最多 2 个视频、16 个唯一附件，包含 JSON 引用和本次上传。`research ask` 只有 `--prompt` 可附文件，禁止视频。
+- 视频：`.mp4` (`video/mp4`)、`.mov` (`video/quicktime`)、`.webm` (`video/webm`)
 - 图片：`.jpg`/`.jpeg` (`image/jpeg`)、`.png` (`image/png`)、`.webp` (`image/webp`)
 - 音频：`.mp3` (`audio/mpeg`)、`.m4a` (`audio/mp4`)、`.wav` (`audio/wav`)、`.webm` (`audio/webm`)
 - 文档：`.pdf` (`application/pdf`)、`.doc` (`application/msword`)、`.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`)、`.xlsx` (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`)、`.pptx` (`application/vnd.openxmlformats-officedocument.presentationml.presentation`)、`.txt` (`text/plain`)、`.csv` (`text/csv`)、`.md` (`text/markdown`)
@@ -352,7 +391,7 @@ mizzen-cli persona research run (--input '<json>' | --file <path>) \
 # 快捷入口 1：模拟访谈
 mizzen-cli persona research interview \
   --project-id <uuid> --personas <ids...> [--focus <questions...>] \
-  [--batch-thread-id <uuid>] [--previous-round-id <uuid>] [--idempotency-key <key>] [--wait] [--json]
+  [--idempotency-key <key>] [--wait] [--json]
 
 # 快捷入口 2：批量问答（--prompt 与 --question 互斥；--format/--reply-only/--attach 仅限 --prompt）
 mizzen-cli persona research ask \

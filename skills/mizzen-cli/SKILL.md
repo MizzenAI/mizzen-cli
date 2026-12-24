@@ -88,6 +88,8 @@ Persona (persona_id)
 | `project_id` / `tag_id` / `sample_id`（样本筛选） | `persona sample projects` / `persona sample tags` / `persona sample search` |
 | `project_id`（模拟访谈项目） | `persona research projects` |
 | `session_id` / `turn_id` / `link_id` / `share_id` | `persona chat start/group/list`、`persona chat turns/ask`、`persona chat share create` |
+| `snapshot_id` | `persona update preview` 或 `persona grouping get` 返回的有效快照 |
+| `candidate_k`（S9 确认） | 取 `proposal.recommended_k` 并核实对应 `candidates[].groups` 非空，见 [V1 与 V2 示例](references/persona.md) |
 | `task_id` / `proposal_id` | `persona build/update/grouping/research` 返回值、`persona task list`、`persona grouping get` |
 
 ## 核心原则

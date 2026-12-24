@@ -12,16 +12,18 @@ import { formatSessionParticipantsCompact, resolveChatAskQuestion } from "./chat
 import {
   buildBriefObject,
   formatTaskError,
-  MAX_PERSONA_ATTACHMENT_BYTES,
-  PERSONA_ATTACHMENT_MEDIA_TYPES,
   readJsonInput,
   resolveIdempotencyKey,
-  resolvePersonaAttachmentMediaType,
   resolveRequestId,
-  uploadPersonaAttachment,
-  validatePersonaAttachmentFile,
   waitForPersonaTask,
 } from "./helpers"
+import {
+  MAX_PERSONA_ATTACHMENT_BYTES,
+  PERSONA_ATTACHMENT_MEDIA_TYPES,
+  resolvePersonaAttachmentMediaType,
+  uploadPersonaAttachments,
+  validatePersonaAttachmentFile,
+} from "./attachments"
 
 type Call = {
   method: string
@@ -168,7 +170,7 @@ describe("persona helpers", () => {
     })
   })
 
-  test("attachment validation covers all 15 media types, empty files, and 20MB limit", () => {
+  test("attachment validation covers audio, video, documents, empty files, and 20MB limit", () => {
     expect(resolvePersonaAttachmentMediaType("a.jpg")).toBe("image/jpeg")
     expect(resolvePersonaAttachmentMediaType("a.JPEG")).toBe("image/jpeg")
     expect(resolvePersonaAttachmentMediaType("a.png")).toBe("image/png")
@@ -176,7 +178,7 @@ describe("persona helpers", () => {
     expect(resolvePersonaAttachmentMediaType("a.mp3")).toBe("audio/mpeg")
     expect(resolvePersonaAttachmentMediaType("a.m4a")).toBe("audio/mp4")
     expect(resolvePersonaAttachmentMediaType("a.wav")).toBe("audio/wav")
-    expect(resolvePersonaAttachmentMediaType("a.webm")).toBe("audio/webm")
+    expect(resolvePersonaAttachmentMediaType("a.MOV")).toBe("video/quicktime")
     expect(resolvePersonaAttachmentMediaType("a.pdf")).toBe("application/pdf")
     expect(resolvePersonaAttachmentMediaType("a.doc")).toBe("application/msword")
     expect(resolvePersonaAttachmentMediaType("a.docx")).toBe(
@@ -191,8 +193,9 @@ describe("persona helpers", () => {
     expect(resolvePersonaAttachmentMediaType("a.txt")).toBe("text/plain")
     expect(resolvePersonaAttachmentMediaType("a.csv")).toBe("text/csv")
     expect(resolvePersonaAttachmentMediaType("a.md")).toBe("text/markdown")
-    expect(new Set(Object.values(PERSONA_ATTACHMENT_MEDIA_TYPES)).size).toBe(15)
-    expect(() => resolvePersonaAttachmentMediaType("clip.mp4")).toThrow("Unsupported attachment file type")
+    expect(new Set(Object.values(PERSONA_ATTACHMENT_MEDIA_TYPES)).size).toBe(16)
+    expect(resolvePersonaAttachmentMediaType("clip.mp4")).toBe("video/mp4")
+    expect(() => resolvePersonaAttachmentMediaType("clip.avi")).toThrow("Unsupported attachment file type")
 
     const dir = mkdtempSync(join(tmpdir(), "mizzen-persona-attach-"))
     const emptyFile = join(dir, "empty.txt")
@@ -232,7 +235,7 @@ describe("persona helpers", () => {
       { kind: "throw", error: fetchErr },
     )
 
-    await expect(uploadPersonaAttachment(txtFile, new MizzenClient())).rejects.toThrow(
+    await expect(uploadPersonaAttachments([txtFile])).rejects.toThrow(
       /Network error uploading attachment note\.txt: fetch failed \(ENOTFOUND: getaddrinfo ENOTFOUND storage\.example\)/,
     )
   })
@@ -241,16 +244,16 @@ describe("persona helpers", () => {
 describe("waitForPersonaTask", () => {
   test("polls queued -> running -> succeeded and prints Task ID before polling", async () => {
     replies.push(
-      { body: { id: "task-1", kind: "build", status: "queued", stage: "init", progress: 0 } },
-      { body: { id: "task-1", kind: "build", status: "running", stage: "synthesizing", progress: 0.5 } },
-      { body: { id: "task-1", kind: "build", status: "succeeded", stage: "done", progress: 100, result: { persona_id: "p1" } } },
+      { body: { id: "task-1", kind: "build", status: "queued", stage: "init", progress: {} } },
+      { body: { id: "task-1", kind: "build", status: "running", stage: "synthesizing", progress: { completed: 1, total: 2 } } },
+      { body: { id: "task-1", kind: "build", status: "succeeded", stage: "done", progress: { phase: "finished", completed: 2, total: 2 }, result: { persona_id: "p1" } } },
     )
     const task = await waitForPersonaTask(new MizzenClient(), "task-1", { pollIntervalMs: 1, timeoutMs: 5_000 })
     expect(task.status).toBe("succeeded")
     expect(task.result).toEqual({ persona_id: "p1" })
     expect(stderr).toContain("Waiting for persona task task-1")
     expect(stderr).toContain("queued")
-    expect(stderr).toContain("50%")
+    expect(stderr).toContain("1/2")
     expect(stderr).toContain("succeeded")
     expect(calls).toHaveLength(3)
   })
@@ -351,11 +354,18 @@ describe("waitForPersonaTask", () => {
     ).rejects.toThrow("task-cancel cancelled. Inspect details: mizzen-cli persona task get task-cancel")
   })
 
+  test("does not retry an unexpected programming error", async () => {
+    let attempts = 0
+    const client = { get: async () => { attempts++; throw new TypeError("invalid URL") } }
+    await expect(waitForPersonaTask(client, "t", { sleep: async () => {} })).rejects.toThrow("invalid URL")
+    expect(attempts).toBe(1)
+  })
+
   test("times out with task_id and follow-up command hint", async () => {
     replies.push(
-      { body: { id: "task-slow", status: "running", progress: 10 } },
-      { body: { id: "task-slow", status: "running", progress: 20 } },
-      { body: { id: "task-slow", status: "running", progress: 30 } },
+      { body: { id: "task-slow", status: "running", progress: { completed: 1, total: 10 } } },
+      { body: { id: "task-slow", status: "running", progress: { completed: 2, total: 10 } } },
+      { body: { id: "task-slow", status: "running", progress: { completed: 3, total: 10 } } },
     )
     await expect(
       waitForPersonaTask(new MizzenClient(), "task-slow", { pollIntervalMs: 15, timeoutMs: 25 }),
@@ -580,14 +590,45 @@ describe("persona asset, version, and background commands", () => {
   })
 })
 
+const personaId = "11111111-1111-4111-8111-111111111111"
+const versionId = "22222222-2222-4222-8222-222222222222"
+const taskId = "33333333-3333-4333-8333-333333333333"
+const snapshot = { snapshot_id: "44444444-4444-4444-8444-444444444444" }
+const sampleIds = Array.from({ length: 10 }, (_, i) => `55555555-5555-4555-8555-55555555555${i}`)
+const proposalId = "a".repeat(64)
+const accepted = { status: 202, body: { task_id: taskId } }
+const buildAccepted = { status: 202, body: { ...accepted.body, persona_id: personaId } }
+const done = { id: taskId, kind: "batch_build", status: "succeeded", progress: { phase: "finished", completed: 10, total: 10 } }
+const explored = {
+  status: "ok", total_samples: 10, sampled_count: 10, dimensions_used: ["price"], rationale: "Clear separation",
+  archetypes: [{
+    archetype_id: "G01", name: "Budget", summary: "Price first", estimated_total_count: 6,
+    estimated_count_in_sample: 6, dimensions: ["price"], inclusion_rules: ["budget cap"],
+  }],
+}
+const candidate = {
+  k: 2, score: 0.8, stability_ari: 0.9, silhouette: 0.5, pending_count: 2, min_group_size: 3,
+  groups: [
+    { group_id: "G01", name: "Budget", size: 3, definition: "Price first" },
+    { group_id: "G02", name: "Premium", size: 5, definition: "Quality first" },
+  ],
+}
+const s9 = {
+  task_id: taskId, status: "succeeded", proposal_id: proposalId, ...snapshot, total_samples: 10,
+  proposal: {
+    status: "awaiting_confirmation", proposal_id: proposalId, recommended_k: 2, explanation: "By price",
+    candidates: [{ ...candidate, k: 3, pending_count: 0, groups: [] }, candidate],
+  },
+}
+
 describe("persona sample, estimate, build, update, and grouping commands", () => {
   test("sample projects, tags, and search match exact backend schemas", async () => {
     replies.push(
-      { body: { items: [{ id: "proj-1", title: "Coffee Study" }] } },
+      { body: { items: [{ id: personaId, title: "Coffee Study" }] } },
       {
         body: {
           items: [{
-            id: "tag-1",
+            id: versionId,
             version: 1,
             official: true,
             source_version: null,
@@ -600,7 +641,7 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
           }],
         },
       },
-      { body: { items: [{ id: "s1", name: "Alice" }], next_after: null, total: 1 } },
+      { body: { items: [{ sample_id: sampleIds[0], name: "Alice", project_ids: [], record_ids: [], tags: [] }], next_after: null, total: 1 } },
     )
     await run("sample", "projects")
     expect(stdout).toContain("Coffee Study")
@@ -611,7 +652,7 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(stdout).toContain("18-24, 25-34")
 
     stdout = ""
-    await run("sample", "search", "--project-id", "proj-1", "--search", "latte", "--include-inferred", "--limit", "20", "--json")
+    await run("sample", "search", "--project-id", personaId, "--search", "latte", "--include-inferred", "--limit", "20", "--json")
 
     expect(new URL(calls[0]!.url).pathname).toBe("/open/v1/personas/samples/projects")
     expect(new URL(calls[1]!.url).pathname).toBe("/open/v1/personas/samples/tags")
@@ -620,7 +661,7 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(u3.searchParams.get("limit")).toBe("20")
     expect(calls[2]?.body).toEqual({
       search: "latte",
-      project_ids: ["proj-1"],
+      project_ids: [personaId],
       include_inferred: true,
     })
 
@@ -633,24 +674,17 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
             sample_id: "11111111-1111-4111-8111-111111111111",
             name: "fgd-09-004",
             project_ids: ["22222222-2222-4222-8222-222222222222"],
-            tags: [{ tag_id: "t1", value: "A" }],
-          },
-          {
-            id: "legacy-s2",
-            name: "Bob",
-            project_title: "Legacy Study",
+            record_ids: [],
             tags: [],
           },
         ],
         next_after: null,
-        total: 2,
+        total: 1,
       },
     })
     await run("sample", "search", "--limit", "5")
     expect(stdout).toContain("11111111-1111-4111-8111-111111111111")
     expect(stdout).toContain("22222222-2222-4222-8222-222222222222")
-    expect(stdout).toContain("legacy-s2")
-    expect(stdout).toContain("Legacy Study")
   })
 
   test("estimate supports both shortcut flags and raw --input JSON and blocks --include-balance on unsupported kinds", async () => {
@@ -731,130 +765,333 @@ describe("persona sample, estimate, build, update, and grouping commands", () =>
     expect(calls[1]?.body).toEqual({ kind: "build", sample_ids: ["s1"], include_balance: true })
 
     stdout = ""
-    await run("estimate", "--input", '{"kind":"research","persona_ids":["p1"]}')
-    expect(calls[2]?.body).toEqual({ kind: "research", persona_ids: ["p1"] })
+    const research = { kind: "research", persona_ids: [personaId], spec: { kind: "batch_qa", questions: ["Why?"] } }
+    await run("estimate", "--input", JSON.stringify(research))
+    expect(calls[2]?.body).toEqual(research)
     expect(stdout).toContain("Min Credits")
     expect(stdout).toContain("120")
   })
 
-  test("build sends strict brief + auto idempotency_key and supports --wait", async () => {
-    replies.push(
-      { status: 202, body: { task_id: "t-build-1", status: "queued" } },
-      { body: { id: "t-build-1", kind: "build", status: "succeeded", result: { persona_id: "p-new" } } },
-    )
-    await run("build", "--name", "Tech Early Adopter", "--sample-ids", "s1", "s2", "--purpose", "Pricing", "--focus", "Retention", "--wait", "--poll-interval", "0.01", "--json")
-
+  test("build sends brief + generated idempotency key and waits for a task", async () => {
+    replies.push(buildAccepted, { body: { ...done, kind: "build", result: { persona_id: personaId } } })
+    await run("build", "--name", "Tech", "--sample-ids", ...sampleIds, "--purpose", "Pricing", "--focus", "Retention", "--wait", "--json")
     expect(new URL(calls[0]!.url).pathname).toBe("/open/v1/personas/builds")
-    const reqBody = calls[0]!.body as Record<string, unknown>
-    expect(reqBody["name"]).toBe("Tech Early Adopter")
-    expect(reqBody["sample_ids"]).toEqual(["s1", "s2"])
-    expect(reqBody["brief"]).toEqual({ purpose: "Pricing", focus: "Retention" })
-    expect(String(reqBody["idempotency_key"])).toMatch(UUID_V4_RE)
-    expect(new URL(calls[1]!.url).pathname).toBe("/open/v1/personas/tasks/t-build-1")
-    expect(JSON.parse(stdout).result.persona_id).toBe("p-new")
+    expect(calls[0]!.body).toEqual({
+      name: "Tech", sample_ids: sampleIds, brief: { purpose: "Pricing", focus: "Retention" },
+      idempotency_key: expect.stringMatching(UUID_V4_RE),
+    })
+    expect(calls[1]!.url).toEndWith(`/personas/tasks/${taskId}`)
+    expect(JSON.parse(stdout).result.persona_id).toBe(personaId)
   })
 
-  test("update preview and run hit expected paths", async () => {
-    replies.push(
-      { body: { final_count: 3 } },
-      { status: 202, body: { task_id: "t-upd-1", status: "queued" } },
-    )
-    await run("update", "preview", "p1", "--include", "s3", "--exclude", "s1", "--include-sources")
-    await run("update", "run", "p1", "--base-version", "v1", "--sample-ids", "s2", "s3", "--idempotency-key", "idem-upd")
-
-    const u1 = new URL(calls[0]!.url)
-    expect(u1.pathname).toBe("/open/v1/personas/p1/updates/preview")
-    expect(u1.searchParams.get("include_sources")).toBe("true")
-    expect(calls[0]?.body).toEqual({ include: ["s3"], exclude: ["s1"] })
-
-    expect(new URL(calls[1]!.url).pathname).toBe("/open/v1/personas/p1/updates")
-    expect(calls[1]?.body).toEqual({
-      base_version_id: "v1",
-      sample_ids: ["s2", "s3"],
-      idempotency_key: "idem-upd",
-    })
+  test("update preview exposes snapshot and the ID-based run preserves the key", async () => {
+    const [first, second, third] = sampleIds as [string, string, string]
+    replies.push({ body: {
+      base_version_id: versionId, sample_ids: [second, third], added_ids: [third],
+      removed_ids: [first], manual_ids: [], total_sample_count: 2, ...snapshot,
+    } }, buildAccepted)
+    await run("update", "preview", personaId, "--include", third, "--exclude", first, "--include-sources")
+    expect(calls[0]!.url).toEndWith(`/personas/${personaId}/updates/preview?include_sources=true`)
+    expect(calls[0]?.body).toEqual({ include: [third], exclude: [first] })
+    expect(stdout).toContain(snapshot.snapshot_id)
+    await run("update", "run", personaId, "--base-version", versionId, "--sample-ids", second, third, "--idempotency-key", "idem-upd")
+    expect(calls[1]!.url).toEndWith(`/personas/${personaId}/updates`)
+    expect(calls[1]?.body).toEqual({ base_version_id: versionId, sample_ids: [second, third], idempotency_key: "idem-upd" })
   })
 
-  test("grouping explore, start --wait (fetches proposal), and confirm --wait ({ task_id }) work end-to-end", async () => {
-    replies.push(
-      {
-        body: {
-          status: "ok",
-          total_samples: 10,
-          sampled_count: 10,
-          dimensions_used: ["price", "frequency"],
-          archetypes: [{ archetype_id: "arch-1", name: "Budget", summary: "Price first", estimated_total_count: 6 }],
-          estimated_outlier_count: 0,
-          rationale: "Clear separation",
-        },
-      },
-      { status: 202, body: { task_id: "t-grp-1" } },
-      { body: { id: "t-grp-1", status: "succeeded" } },
-      { body: { status: "awaiting_confirmation", proposal_id: "prop-1", groups: [{ name: "G1", sample_ids: ["s1", "s2"] }] } },
-      { status: 202, body: { task_id: "t-batch-1" } },
-      { body: { id: "t-batch-1", kind: "batch_build", status: "succeeded", result: { persona_ids: ["p-new-1"] } } },
-    )
-
-    await run("grouping", "explore", "--sample-ids", "s1", "s2", "--focus-dimensions", "price", "frequency", "--target-cluster-count", "3")
-    expect(new URL(calls[0]!.url).pathname).toBe("/open/v1/personas/grouping/explore")
-    expect(calls[0]?.body).toEqual({
-      sample_ids: ["s1", "s2"],
-      focus_dimensions: ["price", "frequency"],
-      target_cluster_count: 3,
+  const commands = [
+    ["build", "--name", "A"],
+    ["update", "run", personaId, "--base-version", versionId],
+    ["grouping", "explore"],
+    ["grouping", "start"],
+  ]
+  for (const args of commands) {
+    test(`${args.slice(0, args[0] === "build" ? 1 : 2).join(" ")} accepts snapshot alone and rejects mixed sources before HTTP`, async () => {
+      const isExplore = args.includes("explore")
+      const response = isExplore ? { body: explored } : args.includes("start") ? accepted : buildAccepted
+      replies.push(response)
+      await run(...args, "--input", JSON.stringify(snapshot), "--json")
+      expect(calls[0]?.body).toMatchObject(snapshot)
+      expect(JSON.parse(stdout)).toEqual(response.body)
+      if (!isExplore) expect(calls[0]?.body).toMatchObject({ idempotency_key: expect.stringMatching(UUID_V4_RE) })
+      for (const more of [{ sample_ids: sampleIds }, { sample_query: {} }]) {
+        await expect(run(...args, "--input", JSON.stringify({ ...snapshot, ...more }))).rejects.toThrow("exit:1")
+      }
+      expect(calls).toHaveLength(1)
     })
-    expect(stdout).toContain("arch-1")
-    expect(stdout).toContain("Clear separation")
+  }
 
-    stdout = ""
-    await run("grouping", "start", "--sample-ids", "s1", "s2", "--auto-explore", "--wait", "--poll-interval", "0.01", "--json")
-    expect(new URL(calls[1]!.url).pathname).toBe("/open/v1/personas/grouping")
-    expect((calls[1]!.body as Record<string, unknown>)["auto_explore"]).toBe(true)
-    expect(String((calls[1]!.body as Record<string, unknown>)["idempotency_key"])).toMatch(UUID_V4_RE)
-    expect(new URL(calls[2]!.url).pathname).toBe("/open/v1/personas/tasks/t-grp-1")
-    expect(new URL(calls[3]!.url).pathname).toBe("/open/v1/personas/grouping/t-grp-1")
-    expect(JSON.parse(stdout)).toMatchObject({ task_id: "t-grp-1", proposal_id: "prop-1" })
-
-    stdout = ""
-    await run("grouping", "confirm", "t-grp-1", "--input", '{"proposal_id":"prop-1","groups":[{"name":"G1","sample_ids":["s1","s2"]}]}', "--wait", "--poll-interval", "0.01", "--json")
-    expect(new URL(calls[4]!.url).pathname).toBe("/open/v1/personas/grouping/t-grp-1/confirm")
-    expect(calls[4]?.body).toEqual({
-      proposal_id: "prop-1",
-      groups: [{ name: "G1", sample_ids: ["s1", "s2"] }],
-    })
-    expect(new URL(calls[5]!.url).pathname).toBe("/open/v1/personas/tasks/t-batch-1")
-    expect(JSON.parse(stdout).id).toBe("t-batch-1")
+  test("snapshot and query boundaries differ across build, update and grouping", async () => {
+    for (const [index, invalid] of [
+      [0, { ...snapshot, group_id: "G01" }], [1, { sample_ids: sampleIds, sample_query: {} }],
+      [2, { ...snapshot, sample_ids: [] }], [2, { ...snapshot, sample_limit: 3 }],
+      [3, { ...snapshot, confirmed_archetypes: explored.archetypes }], [3, { sample_ids: sampleIds }],
+      [3, { sample_query: {}, sample_strategy: "id_asc", auto_explore: true }],
+    ] as const) {
+      await expect(run(...commands[index]!, "--input", JSON.stringify(invalid))).rejects.toThrow("exit:1")
+    }
+    expect(calls).toHaveLength(0)
+    replies.push(buildAccepted, buildAccepted, accepted)
+    await run(...commands[0]!, "--input", JSON.stringify({ ...snapshot, sample_ids: [], grouping_task_id: taskId, group_id: "G01", candidate_k: 2 }))
+    await run(...commands[1]!, "--input", JSON.stringify({ ...snapshot, sample_ids: [] }))
+    await run("grouping", "start", "--input", '{"sample_query":{},"sample_limit":5,"sample_strategy":"id_asc"}', "--auto-explore")
+    expect(calls).toHaveLength(3)
   })
 
-  test("grouping get renders nested proposal.groups with group_id, member_ids, proposal.status, and unassigned_ids", async () => {
-    replies.push({
-      body: {
-        task_id: "t-grp-nested",
-        status: "succeeded",
-        proposal_id: "a".repeat(64),
-        proposal: {
-          status: "awaiting_confirmation",
-          explanation: "Split by price sensitivity",
-          unassigned_ids: ["s5"],
-          groups: [
-            { group_id: "G01", name: "预算敏感型", member_ids: ["s1", "s2", "s3"] },
-            { group_id: "G02", name: "体验优先型", member_ids: ["s4"] },
-          ],
-        },
-      },
-    })
-    await run("grouping", "get", "t-grp-nested")
-    expect(stdout).toContain("t-grp-nested")
-    expect(stdout).toContain("awaiting_confirmation")
-    expect(stdout).toContain("Unassigned")
+  test("estimate forwards valid snapshot variants including count + snapshot", async () => {
+    for (const kind of ["build", "update", "grouping_confirm", "grouping_start"]) {
+      const payload = kind === "grouping_start" ? { ...snapshot, sample_count: 10 } : { ...snapshot, include_balance: true }
+      replies.push({ body: { kind: "range", min_credits: 1, max_credits: 3 } })
+      await run("estimate", "--kind", kind, "--input", JSON.stringify(payload))
+      expect(calls.at(-1)?.body).toEqual({ kind, ...payload })
+    }
+  })
+
+  test("explore and start accept 9 to 20 clusters, reject out-of-range flags", async () => {
+    for (const verb of ["explore", "start"]) {
+      const args = ["grouping", verb, "--sample-ids", ...sampleIds, "--focus-dimensions", "price", "--request", "By price", "--target-cluster-count"]
+      for (const count of ["1", "21"]) await expect(run(...args, count)).rejects.toThrow("exit:1")
+      for (const count of ["9", "20"]) {
+        replies.push(verb === "start" ? accepted : { body: explored })
+        await run(...args, count)
+        expect(calls.at(-1)?.body).toMatchObject({ sample_ids: sampleIds, focus_dimensions: ["price"], target_cluster_count: Number(count) })
+      }
+    }
+    expect(calls).toHaveLength(4)
+    expect(calls[0]?.url).toEndWith("/personas/grouping/explore")
     expect(stdout).toContain("G01")
-    expect(stdout).toContain("预算敏感型")
-    expect(stdout).toContain("3")
-    expect(stdout).toContain("G02")
-    expect(stdout).toContain("体验优先型")
+    expect(stdout).toContain("Clear separation")
+  })
+
+  test("S9 get and start --wait render recommended candidate, count and pending", async () => {
+    for (const wait of [false, true]) {
+      stdout = ""
+      if (wait) replies.push(accepted, { body: done })
+      replies.push({ body: s9 })
+      if (wait) await run("grouping", "start", "--auto-explore", "--sample-ids", ...sampleIds, "--wait")
+      else await run("grouping", "get", taskId)
+      expect(stdout).toMatch(/Recommended K\s+2/)
+      expect(stdout).toMatch(/Pending\s+2/)
+      expect(stdout).toMatch(/G01.*Budget.*3.*Price first/)
+      expect(stdout).toMatch(/G02.*Premium.*5.*Quality first/)
+      for (const text of [taskId, snapshot.snapshot_id, proposalId, "succeeded", "awaiting_confirmation"]) expect(stdout).toContain(text)
+    }
+    expect(calls[1]?.url).toEndWith("/personas/grouping")
+    expect(calls[1]?.body).toMatchObject({ auto_explore: true, idempotency_key: expect.stringMatching(UUID_V4_RE) })
+    expect(calls[2]?.url).toEndWith(`/personas/tasks/${taskId}`)
+    expect(calls[3]?.url).toEndWith(`/personas/grouping/${taskId}`)
+  })
+
+  test("S9 never substitutes other groups for an empty or missing recommended candidate", async () => {
+    for (const candidates of [[{ ...candidate, groups: [] }], [{ ...candidate, k: 3 }], []]) {
+      stdout = ""
+      replies.push({ body: { ...s9, proposal: { ...s9.proposal, candidates } } })
+      await run("grouping", "get", taskId)
+      expect(stdout).toContain("No groups")
+      expect(stdout).not.toContain("G01")
+      expect(stdout).not.toContain("candidate_k")
+    }
+  })
+
+  test("S9 JSON is lossless and V2 confirms the selected k on the same task", async () => {
+    replies.push(accepted, { body: done }, { body: s9 }, { body: s9 }, accepted, { body: done })
+    await run("grouping", "start", "--input", JSON.stringify(snapshot), "--wait", "--json")
+    expect(JSON.parse(stdout)).toEqual(s9)
+    stdout = ""
+    await run("grouping", "get", taskId, "--json")
+    expect(JSON.parse(stdout)).toEqual(s9)
+    const v2 = { proposal_version: 2, proposal_id: proposalId, candidate_k: 2, overrides: {}, idempotency_key: "fixed" }
+    stdout = ""
+    await run("grouping", "confirm", taskId, "--input", JSON.stringify(v2), "--wait", "--json")
+    expect(calls[4]?.url).toEndWith(`/personas/grouping/${taskId}/confirm`)
+    expect(calls[4]?.body).toEqual(v2)
+    expect(calls[5]?.url).toEndWith(`/personas/tasks/${taskId}`)
+    expect(JSON.parse(stdout)).toEqual(done)
+  })
+
+  test("V1 counts member_ids and confirms a complete partition without display fields", async () => {
+    const groups = [{ group_id: "G01", name: "Budget", member_ids: sampleIds.slice(0, 4) },
+      { group_id: "G02", name: "Premium", member_ids: sampleIds.slice(4, 9) }]
+    const proposal = { status: "awaiting_confirmation", explanation: "By price",
+      groups: groups.map(g => ({ ...g, size_deviation: 0, split_on_size_only: false })),
+      members: [{ sample_id: sampleIds[9], name: "A", evidence: { value: null, reason: "Missing" }, excluded_reason: "missing_evidence" }] }
+    replies.push({ body: { task_id: taskId, status: "succeeded", proposal_id: proposalId, proposal } }, accepted, { body: done })
+    await run("grouping", "get", taskId)
+    expect(stdout).toMatch(/G01.*Budget.*4/)
+    expect(stdout).toMatch(/G02.*Premium.*5/)
+    expect(stdout).toContain("Excluded")
+    expect(stdout).toContain("awaiting_confirmation")
+    const v1 = { proposal_id: proposalId, groups, unassigned_ids: sampleIds.slice(9) }
+    await run("grouping", "confirm", taskId, "--input", JSON.stringify(v1), "--wait")
+    expect(calls[1]?.body).toEqual(v1)
+    expect(calls[2]?.url).toEndWith(`/personas/tasks/${taskId}`)
+  })
+
+  test("snapshot files and custom keys survive non-wait JSON replay with no extra query", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-snapshot-"))
+    try {
+      const file = join(dir, "input.json")
+      const input = { ...snapshot, idempotency_key: "replay" }
+      writeFileSync(file, JSON.stringify(input))
+      replies.push(accepted, accepted)
+      await run("grouping", "start", "--file", file, "--json")
+      expect(JSON.parse(stdout)).toEqual(accepted.body)
+      expect(stderr).toBe("")
+      await run("grouping", "start", "--file", file)
+      expect(calls.map(c => c.body)).toEqual([input, input])
+      expect(stderr).not.toContain("queued")
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
+
+  test("non-wait receipts never infer queued on idempotent replay", async () => {
+    for (const args of [
+      ["build", "--name", "A", "--sample-ids", ...sampleIds],
+      ["update", "run", personaId, "--base-version", versionId, "--sample-ids", ...sampleIds],
+      ["grouping", "start", "--sample-ids", ...sampleIds, "--auto-explore"],
+      ["grouping", "confirm", taskId, "--input", JSON.stringify({ proposal_version: 2, proposal_id: proposalId, candidate_k: 2 })],
+      ["research", "ask", "--personas", personaId, "--prompt", "Why?"],
+    ]) {
+      stdout = stderr = ""
+      const build = args[0] === "build" || args[0] === "update"
+      replies.push(build ? buildAccepted : accepted)
+      await run(...args)
+      expect(stdout).toContain(taskId)
+      if (build) expect(stdout).toContain(personaId)
+      expect(stderr).toContain("accepted")
+      expect(stderr).toContain(`task get ${taskId}`)
+      expect(stdout + stderr).not.toContain("queued")
+      expect(stdout).not.toContain("Status")
+    }
+    expect(calls).toHaveLength(5)
   })
 })
 
 describe("persona attachment, chat, research, and task commands", () => {
+  // Minimal EBML structure: header, indefinite Segment, Tracks, TrackEntry/TrackType.
+  function webm(...tracks: number[]) {
+    return Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff,
+      0x16, 0x54, 0xae, 0x6b, 0x80 + 5 * tracks.length,
+      ...tracks.flatMap(type => [0xae, 0x83, 0x83, 0x81, type])])
+  }
+
+  test("chat, review, upload and batch use actual WebM track types and signed MIME", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-video-"))
+    try {
+      for (const [file, mediaType, bytes, args] of [
+        ["clip.webm", "video/webm", webm(2, 1), ["chat", "ask", taskId, "Why?", "--no-stream", "--attach"]],
+        ["audio.webm", "audio/webm", webm(2), ["research", "ask", "--personas", personaId, "--prompt", "Why?", "--attach"]],
+        ["clip.MOV", "video/quicktime", Buffer.of(1), ["research", "review", "--personas", personaId, "--objective", "A", "--question", "B", "--attach"]],
+        ["clip.mp4", "video/mp4", Buffer.of(1), ["attachment", "upload"]],
+      ] as const) {
+        const path = join(dir, file)
+        writeFileSync(path, bytes)
+        const key = `persona-attachments/${personaId}/${versionId}/${taskId}.${file.split(".")[1]}`
+        replies.push({ body: { uploadUrl: "https://storage.example/put", objectKey: key, contentType: mediaType, expiresAt: "2026-12-24T12:00:00Z" } }, { body: {} })
+        if (args[0] !== "attachment") replies.push(args[0] === "chat" ? { body: { id: versionId, seq: 1, answer: "ok" } } : accepted)
+        calls = []
+        stdout = ""
+        await run(...args, path, "--json")
+        expect(calls[0]?.body).toEqual({ filename: file, media_type: mediaType })
+        expect(calls[1]?.headers["content-type"]).toBe(mediaType)
+        const ref = { attachments: [{ filename: file, media_type: mediaType, object_key: key }] }
+        if (args[0] === "attachment") expect(JSON.parse(stdout)).toEqual(ref)
+        else expect(calls[2]?.body).toMatchObject(args[0] === "chat" ? ref : { spec: ref })
+      }
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
+
+  test("preflight checks per-file sizes, WebM, batch QA and combined counts before signing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-size-"))
+    try {
+      const clip = join(dir, "clip.webm")
+      const doc = join(dir, "doc.txt")
+      writeFileSync(doc, "ok")
+      for (const [type, mb] of [[1, 100], [2, 20]] as const) {
+        writeFileSync(clip, webm(type))
+        truncateSync(clip, mb * 1024 * 1024)
+        expect(validatePersonaAttachmentFile(clip).size).toBe(mb * 1024 * 1024)
+        truncateSync(clip, mb * 1024 * 1024 + 1)
+        expect(() => validatePersonaAttachmentFile(clip)).toThrow(`${mb}MB`)
+      }
+      writeFileSync(clip, "bad header")
+      await expect(run("attachment", "upload", doc, clip)).rejects.toThrow("exit:1")
+      writeFileSync(clip, webm(1))
+      const review = ["research", "review", "--personas", personaId, "--objective", "A", "--question", "B"]
+      const ref = { filename: "old.mov", media_type: "video/quicktime", object_key: "previous" }
+      const obj = { name: "A", attachments: [ref] }
+      for (const args of [
+        ["chat", "ask", taskId, "--attach", ...Array(17).fill(doc)],
+        ["chat", "ask", taskId, "--attach", clip, clip],
+        ["research", "ask", "--personas", personaId, "--prompt", "why?", "--attach", doc, clip],
+        [...review, "--input", JSON.stringify({ attachments: [ref] }), "--attach", clip],
+        [...review, "--input", JSON.stringify({ objects: [obj] }), "--attach", ...Array(16).fill(doc)],
+        [...review, "--input", JSON.stringify({ objects: [obj, { name: "B", attachments: [{ ...ref, object_key: "b" }] }] }), "--attach", clip],
+        [...review, "--input", JSON.stringify({ objects: [{ ...obj, attachments: [ref, { ...ref, object_key: "b" }] }] }), "--attach", doc],
+        [...review, "--wait", "--wait-timeout", "0", "--attach", doc],
+        ["research", "review", "--personas", personaId, "--objective", "A", "--attach", doc],
+      ]) await expect(run(...args)).rejects.toThrow("exit:1")
+      expect(calls).toHaveLength(0)
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
+
+  test("preflight rejects raw batch video and duplicate references but allows two review objects", async () => {
+    const ref = { filename: "A.mp4", media_type: "video/mp4", object_key: "a" }
+    const raw = (spec: object) => JSON.stringify({ persona_ids: [personaId], spec })
+    const prompt = raw({ kind: "batch_qa", prompt: "Why?", attachments: [ref] })
+    for (const op of ["run", "plan"]) {
+      await expect(run("research", op, "--input", prompt)).rejects.toThrow("exit:1")
+    }
+    const review = { kind: "product_review", objective: "A", question: "B", objects: [{ name: "A", attachments: [ref] }] }
+    await expect(run("research", "review", "--input", raw({ ...review, attachments: [ref] }))).rejects.toThrow("exit:1")
+    expect(calls).toHaveLength(0)
+    review.objects.push({ name: "B", attachments: [{ ...ref, object_key: "b" }] })
+    replies.push(accepted)
+    await run("research", "review", "--input", raw(review))
+    expect(calls[0]?.body).toMatchObject({ spec: review })
+  })
+
+  test("rechecks file changes between uploads and aborts before a second signature", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-changed-"))
+    try {
+      const file = join(dir, "note.txt")
+      writeFileSync(file, "ok")
+      replies.push({ body: {
+        uploadUrl: "https://storage.example/put", objectKey: "a", contentType: "text/plain", expiresAt: "2026-12-24T12:00:00Z",
+      } }, { body: {} })
+      const upload = uploadPersonaAttachments([file, file])
+      truncateSync(file, 0)
+      await expect(upload).rejects.toThrow("changed")
+      expect(calls).toHaveLength(2)
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
+
+  test("speech deduplication preserves structured legacy summaries and unknown answer text", async () => {
+    const speech = { persona_id: personaId, version_id: versionId, persona_name: "A", answer: " ok", status: "answered" }
+    const turn = { id: taskId, seq: 1, kind: "group_discussion", speeches: [speech, { ...speech, persona_name: "B", answer: "yes" }] }
+    const discussion = { question: "Q", persona_count: 2, answered_count: 2, distinct_member_count: 4, synthesis: { overview: "ok" } }
+    replies.push(
+      { body: { ...turn, answer: "A\n ok\n\nB\nyes" } },
+      { body: { ...turn, discussion, answer: "ok\n\nyes" } },
+      { body: { ...turn, answer: "different text" } },
+    )
+    await run("chat", "turn", personaId, taskId)
+    expect(stdout.match(/yes/g)).toHaveLength(1)
+    stdout = ""
+    await run("chat", "turn", personaId, taskId)
+    expect(stdout).toContain("[Summary]\nok\n\nyes")
+    stdout = ""
+    await run("chat", "turn", personaId, taskId)
+    expect(stdout).toContain("[Answer]\ndifferent text")
+  })
+
   test("attachment upload renders human table by default and pure JSON with empty stderr under --json", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mizzen-persona-up-"))
     const audioFile = join(dir, "clip.m4a")
@@ -953,13 +1190,13 @@ describe("persona attachment, chat, research, and task commands", () => {
       { body: { id: "turn-2", seq: 2, answer: "Non-stream reply" } },
     )
 
-    await run("chat", "ask", "sess-1", "What do you think?", "--attach", imgFile, "--personas", "p1", "p2", "--request-id", "req-fixed", "--json")
+    await run("chat", "ask", "sess-1", "What do you think?", "--attach", imgFile, "--personas", "p1", "p2", "--request-id", taskId, "--json")
     const askCall = calls[2]!
     const u = new URL(askCall.url)
     expect(u.pathname).toBe("/open/v1/personas/sessions/sess-1/turns")
     expect(u.searchParams.get("stream")).toBe("true")
     expect(askCall.body).toEqual({
-      request_id: "req-fixed",
+      request_id: taskId,
       question: "What do you think?",
       attachments: [{ filename: "mock.png", media_type: "image/png", object_key: "att/mock.png" }],
       persona_ids: ["p1", "p2"],
@@ -1026,7 +1263,7 @@ describe("persona attachment, chat, research, and task commands", () => {
           speeches: [
             { persona_id: "p1", version_id: "v1", persona_name: "Alice", answer: "Annual saves money", status: "answered", phase: "independent" },
           ],
-          discussion: { question: "Discuss pricing", persona_count: 1, answered_count: 1, distinct_member_count: 4, synthesis: "Both favor annual" },
+          discussion: { question: "Discuss pricing", persona_count: 1, answered_count: 1, distinct_member_count: 4, synthesis: { overview: "Both favor annual" } },
           links: [],
           attachments: [],
         },
@@ -1125,7 +1362,7 @@ describe("persona attachment, chat, research, and task commands", () => {
       // interview --wait (backend ResearchResults omits task_id -> CLI injects task_id)
       { status: 202, body: { task_id: "t-res-1" } },
       { body: { id: "t-res-1", status: "succeeded" } },
-      { body: { kind: "interview", participants: [], batch_summary: "Done" } },
+      { body: { kind: "interview", project_id: personaId, studyguide_version_id: versionId, studyguide_hash: proposalId, participants: [], batch_summary: "Done" } },
       // ask --question
       { status: 202, body: { task_id: "t-res-2" } },
       // review with --attach
@@ -1176,7 +1413,7 @@ describe("persona attachment, chat, research, and task commands", () => {
       {
         body: {
           kind: "batch_qa",
-          project_id: null,
+          project_id: null, studyguide_version_id: null, studyguide_hash: null,
           participants: [{ persona_id: "p1", version_id: "v1", version_no: 2, persona_name: "Alice", summary: "Prefers annual plan" }],
           batch_summary: "Most prefer annual billing",
           materials: [{ filename: "pricing.png", media_type: "image/png" }],
@@ -1267,8 +1504,8 @@ describe("persona attachment, chat, research, and task commands", () => {
 
   test("task list/get/usage/retry/cancel hit expected endpoints and surface error hints", async () => {
     replies.push(
-      { body: [{ id: "t1", kind: "research", status: "running", progress: 40 }] },
-      { body: { id: "t1", kind: "research", status: "succeeded", stage: "done", progress: 100, error: {} } },
+      { body: [{ id: "t1", kind: "research", status: "running", progress: { completed: 2, total: 5 } }] },
+      { body: { id: "t1", kind: "research", status: "succeeded", stage: "done", progress: { phase: "finished", completed: 2, total: 2 }, error: {} } },
       { body: { total_credits: 12.5, input_tokens: 1000 } },
       { body: { task_id: "t1", status: "queued", generation: 2 } },
       { body: { task_id: "t1", status: "cancelled", generation: 2 } },

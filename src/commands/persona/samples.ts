@@ -3,7 +3,7 @@ import { getClient, type QueryParams } from "../../client"
 import { handleError } from "../../errors"
 import { info, printData, printJsonDocument, printKeyValue } from "../../output"
 import {
-  asList,
+  requireList,
   collectOption,
   formatSimpleValue,
   normalizeIdList,
@@ -16,20 +16,6 @@ import {
 import type { CreditEstimate, SampleProject, SampleQuery, SampleSearchResponse, SampleTag } from "./types"
 
 const ESTIMATE_SHORTCUT_KINDS = new Set(["build", "update", "grouping_confirm"])
-
-function formatTagOptions(options: unknown): string {
-  if (!Array.isArray(options) || options.length === 0) return "-"
-  const labels = options.map((opt) => {
-    if (typeof opt === "string" || typeof opt === "number") return String(opt)
-    if (opt && typeof opt === "object") {
-      const rec = opt as Record<string, unknown>
-      const text = rec["label"] ?? rec["name"] ?? rec["value"] ?? rec["text"]
-      if (typeof text === "string" || typeof text === "number") return String(text)
-    }
-    return JSON.stringify(opt)
-  })
-  return truncate(labels.join(", "), 48)
-}
 
 export function registerPersonaSampleCommands(persona: Command): void {
   const sample = persona
@@ -48,7 +34,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
           return
         }
 
-        const items = asList<SampleProject>(data)
+        const items = requireList(data.items)
         if (items.length === 0) {
           info("No sample projects found.")
           return
@@ -79,7 +65,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
           return
         }
 
-        const items = asList<SampleTag>(data)
+        const items = requireList(data.items)
         if (items.length === 0) {
           info("No sample tags found.")
           return
@@ -92,7 +78,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
             truncate(t.name, 32),
             truncate(t.theme ?? "-", 24),
             t.value_type ?? "-",
-            formatTagOptions(t.options),
+            truncate(t.options.join(", "), 48),
             t.official ? "yes" : "no",
           ]),
           data,
@@ -150,7 +136,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
           return
         }
 
-        const items = asList<SampleSearchResponse["items"][number]>(data)
+        const items = requireList(data.items)
         if (items.length === 0) {
           info("No samples matched the search query.")
           return
@@ -158,18 +144,12 @@ export function registerPersonaSampleCommands(persona: Command): void {
 
         printData(
           ["Sample ID", "Name", "Project", "Tags"],
-          items.map((item) => {
-            const sampleId = item.sample_id ?? item.id ?? "-"
-            const project = Array.isArray(item.project_ids)
-              ? (item.project_ids.length > 0 ? item.project_ids.join(", ") : "-")
-              : (item.project_title ?? item.project_id ?? "-")
-            return [
-              sampleId,
-              truncate(item.name ?? item.label ?? item.participant_name ?? "-", 32),
-              truncate(project, 76),
-              truncate(formatSimpleValue(item.tags), 40),
-            ]
-          }),
+          items.map(item => [
+            item.sample_id,
+            truncate(item.name, 32),
+            truncate(item.project_ids.join(", "), 76),
+            truncate(formatSimpleValue(item.tags), 40),
+          ]),
           data,
         )
         if (data.next_after) {
@@ -190,7 +170,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
       "--include-balance",
       "Include workspace credit balance (only for build, update, grouping_confirm; use 'mizzen-cli credits' otherwise)",
     )
-    .option("--input <json>", "Arbitrary estimate request JSON string")
+    .option("--input <json>", "Estimate JSON (supports snapshot_id for build, update, grouping_confirm and grouping_start)")
     .option("--file <path>", "Path to estimate request JSON file (use '-' for stdin)")
     .option("--json", "Output raw JSON")
     .action(async (opts: {
@@ -204,51 +184,27 @@ export function registerPersonaSampleCommands(persona: Command): void {
     }) => {
       try {
         const jsonBody = readJsonInput(opts)
-        let body: Record<string, unknown>
-
-        if (jsonBody) {
-          body = { ...jsonBody }
-          if (opts.kind !== undefined) body["kind"] = opts.kind
-          const sampleIds = normalizeIdList(opts.sampleIds)
-          if (sampleIds.length > 0) body["sample_ids"] = sampleIds
-          if (opts.groupCount !== undefined) body["group_count"] = parsePositiveInt(opts.groupCount, "--group-count")
-          if (opts.includeBalance) body["include_balance"] = true
-
-          if (Object.hasOwn(body, "include_balance") && body["include_balance"] !== undefined) {
-            const resolvedKind = typeof body["kind"] === "string" ? body["kind"] : undefined
-            if (!resolvedKind || !ESTIMATE_SHORTCUT_KINDS.has(resolvedKind)) {
-              throw new Error(
-                `--include-balance / include_balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
-                + (resolvedKind ? ` (got kind "${resolvedKind}")` : "")
-                + ". Use `mizzen-cli credits` to check workspace credit balance.",
-              )
-            }
+        const body = jsonBody ?? {}
+        const sampleIds = normalizeIdList(opts.sampleIds)
+        if (!jsonBody) {
+          if (!opts.kind || !ESTIMATE_SHORTCUT_KINDS.has(opts.kind)) {
+            throw new Error(`Use --input/--file or --kind <${[...ESTIMATE_SHORTCUT_KINDS].join("|")}> --sample-ids <ids...>`)
           }
-        } else {
-          if (!opts.kind) {
-            throw new Error(
-              "Provide --input/--file with an estimate payload, or use --kind <build|update|grouping_confirm> --sample-ids <ids...>",
-            )
-          }
-          if (!ESTIMATE_SHORTCUT_KINDS.has(opts.kind)) {
-            throw new Error(`--kind must be one of: ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")}`)
-          }
-          const sampleIds = normalizeIdList(opts.sampleIds)
-          if (sampleIds.length === 0) {
-            throw new Error("--sample-ids is required when using --kind")
-          }
-          body = {
-            kind: opts.kind,
-            sample_ids: sampleIds,
-          }
-          if (opts.groupCount !== undefined) {
-            body["group_count"] = parsePositiveInt(opts.groupCount, "--group-count")
-          }
-          if (opts.includeBalance) {
-            body["include_balance"] = true
-          }
+          if (!sampleIds.length) throw new Error("--sample-ids is required for shortcut estimates")
         }
+        if (opts.kind !== undefined) body.kind = opts.kind
+        if (sampleIds.length) body.sample_ids = sampleIds
+        if (opts.groupCount !== undefined) body.group_count = parsePositiveInt(opts.groupCount, "--group-count")
+        if (opts.includeBalance) body.include_balance = true
 
+        const kind = typeof body.kind === "string" ? body.kind : ""
+        if (Object.hasOwn(body, "include_balance") && !ESTIMATE_SHORTCUT_KINDS.has(kind)) {
+          throw new Error(
+            `--include-balance / include_balance is only supported for ${[...ESTIMATE_SHORTCUT_KINDS].join(", ")} estimates`
+            + (kind ? ` (got kind "${kind}")` : "")
+            + ". Use `mizzen-cli credits` to check workspace credit balance.",
+          )
+        }
         const data = await getClient().post<CreditEstimate>("/personas/estimates", body)
         if (opts.json) {
           printJsonDocument(data)
@@ -256,7 +212,7 @@ export function registerPersonaSampleCommands(persona: Command): void {
         }
 
         const pairs: Array<[string, string]> = []
-        const keyMap: Array<[string, string]> = [
+        const keyMap: Array<[keyof CreditEstimate, string]> = [
           ["kind", "Estimate Kind"],
           ["min_credits", "Min Credits"],
           ["max_credits", "Max Credits"],

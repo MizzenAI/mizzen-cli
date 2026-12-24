@@ -1,10 +1,13 @@
-import { Command } from "commander"
+import { Command, InvalidArgumentError } from "commander"
 import { getClient, type QueryParams } from "../../client"
 import { handleError } from "../../errors"
 import { colorStatus } from "../../format"
 import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
 import {
-  asList,
+  requireList,
+  waitForPersonaTask,
+  DEFAULT_POLL_INTERVAL_SECONDS,
+  DEFAULT_WAIT_TIMEOUT_SECONDS,
   formatSimpleValue,
   formatTaskError,
   formatTaskProgress,
@@ -12,7 +15,88 @@ import {
   parsePositiveInt,
   printObjectSummary,
 } from "./helpers"
-import type { PersonaTask, PersonaTaskControlResponse } from "./types"
+import type { AsyncTaskAccepted, PersonaTask, PersonaTaskControlResponse } from "./types"
+
+export interface TaskOptions {
+  wait?: boolean
+  pollInterval?: number
+  waitTimeout?: number
+  json?: boolean
+}
+
+function milliseconds(seconds: string): number {
+  const value = Math.round(Number(seconds) * 1000)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new InvalidArgumentError("Provide a positive duration in seconds (minimum 0.001)")
+  }
+  return value
+}
+
+export function taskCommand(parent: Command, name: string, waitHelp = "Wait for the task to finish"): Command {
+  return parent.command(name)
+    .option("--wait", waitHelp)
+    .option("--poll-interval <seconds>", `Task polling interval (default: ${DEFAULT_POLL_INTERVAL_SECONDS}s)`, milliseconds)
+    .option("--wait-timeout <seconds>", `Maximum wait time (default: ${DEFAULT_WAIT_TIMEOUT_SECONDS}s)`, milliseconds)
+    .option("--json", "Output raw JSON")
+}
+
+function printTaskSummary(task: PersonaTask): void {
+  const pairs: Array<[string, string]> = [
+    ["Task ID", task.id],
+    ["Kind", task.kind ?? "-"],
+    ["Status", colorStatus(task.status)],
+    ["Stage", task.stage ?? "-"],
+    ["Progress", formatTaskProgress(task.progress)],
+    ["Created", formatTimestamp(task.created_at)],
+    ["Finished", formatTimestamp(task.finished_at)],
+  ]
+  if (task.result && typeof task.result === "object") {
+    const res = task.result
+    if (typeof res["persona_id"] === "string") pairs.push(["Persona ID", res["persona_id"]])
+    if (typeof res["version_id"] === "string") pairs.push(["Version ID", res["version_id"]])
+    if (Array.isArray(res["persona_ids"])) pairs.push(["Persona IDs", res["persona_ids"].join(", ")])
+  }
+  printKeyValue(pairs)
+}
+
+export async function submitPersonaTask<T extends object>(
+  path: string,
+  body: object,
+  opts: TaskOptions,
+  label: string,
+  result?: { command: "grouping" | "research"; render: (data: T) => void },
+): Promise<void> {
+  const client = getClient()
+  const accepted = await client.post<AsyncTaskAccepted>(path, body)
+  if (!opts.wait && opts.json) return printJsonDocument(accepted)
+
+  const taskId = accepted.task_id
+  if (!taskId || typeof taskId !== "string") throw new Error("Server response did not include a task_id")
+  if (!opts.wait) {
+    success(`${label} accepted`)
+    const pairs: Array<[string, string]> = [["Task ID", taskId]]
+    if (accepted.persona_id) pairs.push(["Persona ID", accepted.persona_id])
+    if (accepted.status) pairs.push(["Status", colorStatus(accepted.status)])
+    printKeyValue(pairs)
+    info(`Check progress: mizzen-cli persona task get ${taskId}`)
+    if (result) info(`Fetch results: mizzen-cli persona ${result.command} get ${taskId}`)
+    return
+  }
+
+  const task = await waitForPersonaTask(client, taskId, {
+    pollIntervalMs: opts.pollInterval, timeoutMs: opts.waitTimeout,
+  })
+  if (result) {
+    const data = await client.get<T>(`/personas/${result.command}/${encodeURIComponent(taskId)}`)
+    const detail = { task_id: taskId, ...data }
+    if (opts.json) return printJsonDocument(detail)
+    success(`${label} ${taskId} ${task.status}`)
+    return result.render(detail)
+  }
+  if (opts.json) return printJsonDocument(task)
+  success(`${label} ${taskId} ${task.status}`)
+  printTaskSummary(task)
+}
 
 export function registerPersonaTaskCommands(persona: Command): void {
   const task = persona
@@ -31,13 +115,13 @@ export function registerPersonaTaskCommands(persona: Command): void {
         if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
         if (opts.researchOnly) params["research_only"] = true
 
-        const data = await getClient().get<PersonaTask[] | { items: PersonaTask[] }>("/personas/tasks", params)
+        const data = await getClient().get<PersonaTask[]>("/personas/tasks", params)
         if (opts.json) {
           printJsonDocument(data)
           return
         }
 
-        const items = asList<PersonaTask>(data)
+        const items = requireList(data)
         if (items.length === 0) {
           info("No persona tasks found.")
           return
@@ -132,7 +216,7 @@ export function registerPersonaTaskCommands(persona: Command): void {
         success(`Task ${taskId} retry requested`)
         printKeyValue([
           ["Task ID", data.task_id ?? taskId],
-          ["Status", colorStatus(data.status ?? "queued")],
+          ["Status", colorStatus(data.status)],
           ...(data.generation !== undefined ? [["Generation", String(data.generation)] as [string, string]] : []),
         ])
       } catch (err) {
@@ -156,7 +240,7 @@ export function registerPersonaTaskCommands(persona: Command): void {
         success(`Task ${taskId} cancelled`)
         printKeyValue([
           ["Task ID", data.task_id ?? taskId],
-          ["Status", colorStatus(data.status ?? "cancelled")],
+          ["Status", colorStatus(data.status)],
           ...(data.generation !== undefined ? [["Generation", String(data.generation)] as [string, string]] : []),
         ])
       } catch (err) {
