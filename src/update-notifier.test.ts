@@ -110,7 +110,6 @@ describe("update notifier", () => {
             readable_id: 1,
             cleaned_at: null,
             questions: [],
-            _notice: { server: "preserved" },
           })
         }
         return Response.json({
@@ -165,7 +164,6 @@ describe("update notifier", () => {
       const answers = await runCli(["conversation", "answers", "study", "1"])
       expect(answers.exitCode).toBe(0)
       expect(JSON.parse(answers.stdout)["_notice"]).toEqual({
-        server: "preserved",
         update: {
           current: currentVersion,
           latest: latestVersion,

@@ -1,5 +1,20 @@
 import { loadApiKey } from "./auth"
 import { loadConfig } from "./config"
+import { isNewer } from "./update-notifier"
+import { UPDATE_COMMAND } from "./output"
+
+/** Render FastAPI 422 field errors (`[{loc, msg}]`) as "a.b: msg; c: msg". */
+function formatFieldErrors(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items = value.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return []
+    const entry = item as Record<string, unknown>
+    if (typeof entry["msg"] !== "string") return []
+    const loc = Array.isArray(entry["loc"]) ? entry["loc"].filter((part) => part !== "body").join(".") : ""
+    return [loc ? `${loc}: ${entry["msg"]}` : entry["msg"]]
+  })
+  return items.length > 0 ? items.join("; ") : undefined
+}
 
 export type QueryParamPrimitive = string | number | boolean
 export type QueryParamValue = QueryParamPrimitive | readonly QueryParamPrimitive[] | undefined | null
@@ -34,9 +49,7 @@ export class ApiError extends Error {
 
   get code(): string | undefined {
     const errorCode = this.details?.["error_code"]
-    if (typeof errorCode === "string" && errorCode) return errorCode
-    const code = this.details?.["code"]
-    return typeof code === "string" && code ? code : undefined
+    return typeof errorCode === "string" && errorCode ? errorCode : undefined
   }
 }
 
@@ -44,7 +57,7 @@ export class UpgradeRequiredError extends Error {
   constructor(currentVersion: string, minVersion: string) {
     super(
       `CLI version ${currentVersion} is no longer supported. Minimum required: ${minVersion}\n` +
-      `Run: npm update -g @mizzenai/cli`
+      `Run: ${UPDATE_COMMAND}`
     )
     this.name = "UpgradeRequiredError"
   }
@@ -55,35 +68,27 @@ let clientVersion = "0.0.0"
 export function formatStructuredDetail(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
   const detail = value as Record<string, unknown>
-  const code =
-    typeof detail["error_code"] === "string" && detail["error_code"]
-      ? detail["error_code"]
-      : typeof detail["code"] === "string" && detail["code"]
-        ? detail["code"]
-        : undefined
+  const code = typeof detail["error_code"] === "string" && detail["error_code"] ? detail["error_code"] : undefined
   const message = typeof detail["message"] === "string" && detail["message"] ? detail["message"] : undefined
   const path = typeof detail["path"] === "string" && detail["path"] ? detail["path"] : undefined
   if (!code && !message) return undefined
-  return [code, message, path ? `at ${path}` : undefined].filter(Boolean).join(": ")
+  return [code, message === code ? undefined : message, path ? `at ${path}` : undefined].filter(Boolean).join(": ")
 }
 
 export function setClientVersion(version: string): void {
   clientVersion = version
 }
 
-function compareVersions(a: string, b: string): number {
-  const pa = a.split(".").map(Number)
-  const pb = b.split(".").map(Number)
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
+/** Map transport failures (timeout, DNS, refused connection) to ApiError(0); pass API errors through. */
+function toApiError(error: unknown, timeoutMs: number): Error {
+  if (error instanceof ApiError || error instanceof UpgradeRequiredError) return error
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    return new ApiError(0, `Request timed out after ${timeoutMs / 1000}s`)
   }
-  return 0
-}
-
-function normalizeRequestOptions(optionsOrTimeout?: number | RequestOptions): RequestOptions {
-  if (typeof optionsOrTimeout === "number") return { timeoutMs: optionsOrTimeout }
-  return optionsOrTimeout ?? {}
+  if (error instanceof TypeError) {
+    return new ApiError(0, `Network error: ${error.message}. Is the API server running?`)
+  }
+  return new ApiError(0, `Unexpected error: ${String(error)}`)
 }
 
 function sanitizeFilename(raw: string): string | undefined {
@@ -203,37 +208,19 @@ export class SseParser {
   }
 }
 
+/** The persona stream emits `event: error` with `{status, detail}`; detail is a string or an error_code dict. */
 function buildSseError(data: unknown): ApiError {
-  if (typeof data === "object" && data !== null && !Array.isArray(data)) {
-    const obj = data as Record<string, unknown>
-    const errEnvelope =
-      typeof obj["error"] === "object" && obj["error"] !== null && !Array.isArray(obj["error"])
-        ? (obj["error"] as Record<string, unknown>)
-        : undefined
-    const status =
-      typeof obj["status"] === "number"
-        ? obj["status"]
-        : typeof errEnvelope?.["code"] === "number"
-          ? errEnvelope["code"]
-          : typeof obj["code"] === "number"
-            ? obj["code"]
-            : 500
-    let detail = "Stream error"
-    let details: Record<string, unknown> | undefined = obj
-    if (errEnvelope) {
-      details = errEnvelope
-      detail = formatStructuredDetail(errEnvelope) ?? JSON.stringify(errEnvelope)
-    } else if (typeof obj["detail"] === "string" && obj["detail"]) {
-      detail = obj["detail"]
-    } else if (typeof obj["detail"] === "object" && obj["detail"] !== null && !Array.isArray(obj["detail"])) {
-      details = obj["detail"] as Record<string, unknown>
-      detail = formatStructuredDetail(details) ?? JSON.stringify(details)
-    } else {
-      detail = formatStructuredDetail(obj) ?? JSON.stringify(obj)
-    }
-    return new ApiError(status, detail, details)
+  const obj = typeof data === "object" && data !== null && !Array.isArray(data) ? data as Record<string, unknown> : {}
+  const status = typeof obj["status"] === "number" ? obj["status"] : 500
+  const detail = obj["detail"]
+  if (typeof detail === "string" && detail) return new ApiError(status, detail)
+  if (typeof detail === "object" && detail !== null && !Array.isArray(detail)) {
+    // The stream bypasses the HTTP error envelope, so apply its rule here: error_code falls back to code.
+    const raw = detail as Record<string, unknown>
+    const details = raw["error_code"] || typeof raw["code"] !== "string" ? raw : { ...raw, error_code: raw["code"] }
+    return new ApiError(status, formatStructuredDetail(details) ?? JSON.stringify(details), details)
   }
-  return new ApiError(500, typeof data === "string" && data ? data : "Stream error")
+  return new ApiError(status, typeof data === "string" && data ? data : JSON.stringify(data))
 }
 
 const API_PATH_PREFIX = "/open/v1"
@@ -243,35 +230,30 @@ export class MizzenClient {
   private readonly baseUrl: string
   private readonly timeout: number
 
-  constructor(baseUrl?: string, timeout?: number) {
+  constructor() {
     const config = loadConfig()
-    const raw = baseUrl ?? config.api.base_url
     // Strip trailing slash and any /open/vN suffix from legacy configs
-    this.baseUrl = raw.replace(/\/+$/, "").replace(/\/open\/v\d+$/, "")
-    this.timeout = (timeout ?? config.api.timeout) * 1000
+    this.baseUrl = config.api.base_url.replace(/\/+$/, "").replace(/\/open\/v\d+$/, "")
+    this.timeout = config.api.timeout * 1000
   }
 
   private requireApiKey(): string {
     const apiKey = loadApiKey()
     if (!apiKey) {
-      throw new ApiError(401, "No API key configured. Run: mizzen-cli auth set-key <your-api-key>")
+      // handleError appends the `auth set-key` hint to every 401.
+      throw new ApiError(401, "No API key configured.")
     }
     return apiKey
   }
 
-  private getHeaders(apiKey: string | null, extra?: Record<string, string>): Record<string, string> {
-    const headers: Record<string, string> = {
+  private getHeaders(apiKey: string, extra?: Record<string, string>): Record<string, string> {
+    return {
       "Content-Type": "application/json",
       "X-Client-Type": "cli",
       "X-Client-Version": clientVersion,
+      "Authorization": `Bearer ${apiKey}`,
       ...extra,
     }
-
-    if (apiKey) {
-      headers["Authorization"] = `Bearer ${apiKey}`
-    }
-
-    return headers
   }
 
   private buildUrl(path: string, params?: QueryParams): string {
@@ -296,54 +278,33 @@ export class MizzenClient {
 
   private checkMinVersion(response: Response): void {
     const minVersion = response.headers.get("X-Min-CLI-Version")
-    if (minVersion && compareVersions(clientVersion, minVersion) < 0) {
+    if (minVersion && isNewer(minVersion, clientVersion)) {
       throw new UpgradeRequiredError(clientVersion, minVersion)
     }
   }
 
+  /**
+   * Backend errors use the envelope `{error: {code, error_code, message, details?, ...}}`; 422 field
+   * errors are listed under `error.details`. Responses that bypass the handler (Starlette routing 404/405,
+   * middleware such as 413/429) send `{detail: "..."}`; proxies may send plain text.
+   */
   private async parseErrorResponse(response: Response): Promise<ApiError> {
-    let detail = response.statusText
-    let details: Record<string, unknown> | undefined
-
+    const text = await response.text()
+    let body: unknown
     try {
-      const body = await response.json()
-      if (typeof body === "object" && body !== null) {
-        const errorBody = body as Record<string, unknown>
-        // FastAPI validation errors
-        if (Array.isArray(errorBody["detail"])) {
-          const items = (errorBody["detail"] as unknown[])
-            .map((d) => {
-              if (typeof d === "object" && d !== null) {
-                const dd = d as Record<string, unknown>
-                const loc = Array.isArray(dd["loc"]) ? (dd["loc"] as unknown[]).join(".") : ""
-                const msg = typeof dd["msg"] === "string" ? dd["msg"] : JSON.stringify(d)
-                return loc ? `${loc}: ${msg}` : msg
-              }
-              return String(d)
-            })
-            .join("; ")
-          if (items) detail = items
-        } else if (typeof errorBody["detail"] === "string") {
-          detail = errorBody["detail"]
-        } else {
-          if (typeof errorBody["detail"] === "object" && errorBody["detail"] !== null) {
-            details = errorBody["detail"] as Record<string, unknown>
-          }
-          detail = formatStructuredDetail(errorBody["detail"]) ?? detail
-        }
-        // Backend API error envelope: { error: { code, error_code, message, path, ... } }
-        const err = errorBody["error"]
-        if (typeof err === "object" && err !== null && !Array.isArray(err)) {
-          const ee = err as Record<string, unknown>
-          details = ee
-          detail = formatStructuredDetail(ee) ?? detail
-        }
-      }
+      body = JSON.parse(text)
     } catch {
-      // Response body is not JSON
+      return new ApiError(response.status, text.trim() || response.statusText)
     }
-
-    return new ApiError(response.status, detail, details)
+    const obj = typeof body === "object" && body !== null ? body as Record<string, unknown> : {}
+    const envelope = obj["error"]
+    if (typeof envelope === "object" && envelope !== null && !Array.isArray(envelope)) {
+      const details = envelope as Record<string, unknown>
+      const fieldErrors = formatFieldErrors(details["details"])
+      const detail = formatStructuredDetail(details) ?? response.statusText
+      return new ApiError(response.status, fieldErrors ? `${detail} (${fieldErrors})` : detail, details)
+    }
+    return new ApiError(response.status, typeof obj["detail"] === "string" ? obj["detail"] : response.statusText)
   }
 
   private async handleResponse<T>(response: Response): Promise<T> {
@@ -389,17 +350,7 @@ export class MizzenClient {
       const response = await fetch(url, fetchOptions)
       return await this.handleResponse<T>(response)
     } catch (error) {
-      if (error instanceof ApiError || error instanceof UpgradeRequiredError) throw error
-
-      if (error instanceof DOMException && error.name === "TimeoutError") {
-        throw new ApiError(0, `Request timed out after ${effectiveTimeout / 1000}s`)
-      }
-
-      if (error instanceof TypeError) {
-        throw new ApiError(0, `Network error: ${error.message}. Is the API server running?`)
-      }
-
-      throw new ApiError(0, `Unexpected error: ${String(error)}`)
+      throw toApiError(error, effectiveTimeout)
     }
   }
 
@@ -407,32 +358,25 @@ export class MizzenClient {
     return this.request<T>("GET", path, { params, timeoutMs })
   }
 
-  async post<T>(path: string, body?: unknown, optionsOrTimeout?: number | RequestOptions): Promise<T> {
-    return this.request<T>("POST", path, { body, ...normalizeRequestOptions(optionsOrTimeout) })
+  async post<T>(path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+    return this.request<T>("POST", path, { body, ...options })
   }
 
-  async put<T>(path: string, body?: unknown, optionsOrTimeout?: number | RequestOptions): Promise<T> {
-    return this.request<T>("PUT", path, { body, ...normalizeRequestOptions(optionsOrTimeout) })
+  async put<T>(path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+    return this.request<T>("PUT", path, { body, ...options })
   }
 
-  async patch<T>(path: string, body?: unknown, optionsOrTimeout?: number | RequestOptions): Promise<T> {
-    return this.request<T>("PATCH", path, { body, ...normalizeRequestOptions(optionsOrTimeout) })
+  async patch<T>(path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+    return this.request<T>("PATCH", path, { body, ...options })
   }
 
-  async delete<T>(path: string, optionsOrTimeout?: number | RequestOptions): Promise<T> {
-    return this.request<T>("DELETE", path, normalizeRequestOptions(optionsOrTimeout))
+  async delete<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    return this.request<T>("DELETE", path, options)
   }
 
   async getBinary(path: string, options: RequestOptions = {}): Promise<BinaryResponse> {
-    const apiKey = this.requireApiKey()
     const url = this.buildUrl(path, options.params)
-    const headers: Record<string, string> = {
-      "Accept": "*/*",
-      "X-Client-Type": "cli",
-      "X-Client-Version": clientVersion,
-      "Authorization": `Bearer ${apiKey}`,
-    }
-
+    const headers = this.getHeaders(this.requireApiKey(), { Accept: "*/*" })
     const effectiveTimeout = options.timeoutMs ?? this.timeout
 
     try {
@@ -454,17 +398,7 @@ export class MizzenClient {
         ...(filename ? { filename } : {}),
       }
     } catch (error) {
-      if (error instanceof ApiError || error instanceof UpgradeRequiredError) throw error
-
-      if (error instanceof DOMException && error.name === "TimeoutError") {
-        throw new ApiError(0, `Request timed out after ${effectiveTimeout / 1000}s`)
-      }
-
-      if (error instanceof TypeError) {
-        throw new ApiError(0, `Network error: ${error.message}. Is the API server running?`)
-      }
-
-      throw new ApiError(0, `Unexpected error: ${String(error)}`)
+      throw toApiError(error, effectiveTimeout)
     }
   }
 
@@ -554,17 +488,7 @@ export class MizzenClient {
       if (idleTimedOut) {
         throw new ApiError(0, `SSE stream timed out after ${idleTimeout / 1000}s of inactivity`)
       }
-      if (error instanceof ApiError || error instanceof UpgradeRequiredError) throw error
-
-      if (error instanceof DOMException && error.name === "TimeoutError") {
-        throw new ApiError(0, `Request timed out after ${idleTimeout / 1000}s`)
-      }
-
-      if (error instanceof TypeError) {
-        throw new ApiError(0, `Network error: ${error.message}. Is the API server running?`)
-      }
-
-      throw new ApiError(0, `Unexpected error: ${String(error)}`)
+      throw toApiError(error, idleTimeout)
     } finally {
       clearTimer()
       if (reader) {

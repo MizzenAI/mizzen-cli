@@ -6,6 +6,7 @@ import { join } from "node:path"
 import * as auth from "../auth"
 import * as config from "../config"
 import { ConfigSchema } from "../types/config"
+import { handleError } from "../errors"
 import { parseConfigJson, parseResearchMode, registerInterviewsCommand } from "./interviews"
 import { mediaContentType, registerMediaCommand } from "./media"
 import { mergeScaleValueLabels, parseLogic, parsePlannedMinutes, registerOutlineCommand } from "./questions"
@@ -49,7 +50,8 @@ async function run(...args: string[]) {
   registerOutlineCommand(program)
   registerMediaCommand(program)
   registerWalletCommand(program)
-  await program.parseAsync(args, { from: "user" })
+  // Same as main(): command errors surface through handleError.
+  await program.parseAsync(args, { from: "user" }).catch(handleError)
 }
 
 const path = (call: Call | undefined) => new URL(call!.url).pathname
@@ -167,6 +169,20 @@ describe("outline authoring commands", () => {
     expect(calls[4]?.body).toEqual({
       media: [{ url: "https://cdn.example/card.png", name: "card.png", type: "image" }],
     })
+  })
+
+  test("attach failure after save keeps the API error hint and the retry command", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
+    const file = join(dir, "card.png")
+    writeFileSync(file, Buffer.from([137, 80, 78, 71]))
+    responses.push(
+      { body: { action: "created", question: { id: "q9", readableId: "Q9", text: "看图" } } },
+      { status: 403, body: { error: { code: 403, type: "http_error", error_code: "api_scope_missing", message: "Missing scope" } } },
+    )
+    await expect(run("outline", "question", "add", "s1", "sec", "--text", "看图", "--attach", file)).rejects.toThrow("exit:1")
+    expect(stderr).toContain("[403] Question q9 was saved, but attaching files failed: api_scope_missing: Missing scope")
+    expect(stderr).toContain("--attach <files...>")
+    expect(stderr).toContain("permission scope")
   })
 
   test("question add rejected by the server uploads nothing", async () => {
@@ -317,7 +333,7 @@ describe("interview lifecycle, collaboration link and credits", () => {
 
     responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "api_scope_missing" } } })
     await expect(run("credits")).rejects.toThrow("exit:1")
-    expect(stderr).toContain("billing:read")
+    expect(stderr).toContain("permission scope")
 
     stderr = ""
     responses.push({ status: 403, body: { error: { code: 403, type: "http_error", error_code: "workspace_suspended" } } })

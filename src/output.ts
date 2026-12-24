@@ -2,7 +2,7 @@ import chalk from "chalk"
 import Table from "cli-table3"
 import type { UpdateNotice } from "./update-notifier"
 
-const UPDATE_COMMAND = "npm update -g @mizzenai/cli"
+export const UPDATE_COMMAND = "npm update -g @mizzenai/cli"
 let pendingUpdate: UpdateNotice | null = null
 let updateNoticeIncluded = false
 
@@ -20,23 +20,12 @@ export function updateWarningMessage(update: UpdateNotice): string {
 
 // --- Table output ---
 
-export function printTable(
-  headers: string[],
-  rows: string[][],
-  options?: { title?: string }
-): void {
+export function printTable(headers: string[], rows: string[][]): void {
   const table = new Table({
     head: headers.map((h) => chalk.cyan.bold(h)),
     style: { head: [], border: [] },
   })
-
-  for (const row of rows) {
-    table.push(row)
-  }
-
-  if (options?.title) {
-    process.stdout.write(chalk.bold(options.title) + "\n\n")
-  }
+  table.push(...rows)
   process.stdout.write(table.toString() + "\n")
 }
 
@@ -52,17 +41,9 @@ export function printJsonDocument(data: unknown): void {
     return
   }
 
-  const existingNotice = "_notice" in data ? data._notice : undefined
-  if (existingNotice !== undefined
-    && (existingNotice === null || typeof existingNotice !== "object" || Array.isArray(existingNotice))) {
-    printJson(data)
-    return
-  }
-
   printJson({
     ...data,
     _notice: {
-      ...existingNotice,
       update: {
         current: pendingUpdate.currentVersion,
         latest: pendingUpdate.latestVersion,

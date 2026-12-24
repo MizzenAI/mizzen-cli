@@ -1,11 +1,15 @@
 import { ApiError } from "./client"
 import { error } from "./output"
 
+/**
+ * Render translation state: `missing` ({locale: count}, TRANSLATIONS_INCOMPLETE), `languages` as the
+ * /languages list, or `languages` as {locale: job} (TRANSLATIONS_IN_PROGRESS).
+ */
 export function translationDetails(details: unknown): string {
   if (!details || typeof details !== "object") return ""
   const data = details as Record<string, unknown>
   const lines: string[] = []
-  const missingMap = (data["incomplete"] ?? data["missing"]) as Record<string, unknown> | undefined
+  const missingMap = data["missing"] as Record<string, unknown> | undefined
   if (missingMap && typeof missingMap === "object") {
     for (const [locale, missing] of Object.entries(missingMap)) {
       lines.push(`${locale}: missing ${missing} segment(s)`)
@@ -81,6 +85,29 @@ export function publishValidationDetails(details: unknown): string {
   return lines.join("\n")
 }
 
+type QuotaImpact = { question_text?: string; message?: string; blocking?: boolean }
+
+/** Render QUOTA_* publish 409s: list the impacts and, when confirmable, how to confirm them. */
+export function quotaDetails(err: ApiError): string {
+  if (!err.code?.startsWith("QUOTA_")) return ""
+  const details = err.details ?? {}
+  const impacts = Array.isArray(details["quota_impacts"]) ? details["quota_impacts"] as QuotaImpact[] : []
+  const lines = impacts.map((impact) =>
+    `- ${impact.blocking ? "[blocking] " : ""}${impact.question_text ?? "-"}: ${impact.message ?? ""}`)
+  const token = details["quota_preview_token"]
+  if (err.code !== "QUOTA_PUBLISH_BLOCKED" && typeof token === "string" && token) {
+    lines.push(`Review the changes above, then confirm with: --confirm-quota-changes ${token}`)
+  } else if (err.code === "QUOTA_PREVIEW_STALE") {
+    lines.push("The confirmed preview is out of date. Check the outline, then re-run publish without --confirm-quota-changes: "
+      + "it lists any remaining quota changes, or publishes directly if none are left.")
+  }
+  return lines.join("\n")
+}
+
+const CODE_HINTS: Record<string, string> = {
+  COLLABORATION_LINK_NOT_CONFIGURED: "The collaboration link is not enabled yet: run with --enable the first time.",
+}
+
 const PERSONA_READABLE_MESSAGES: Record<string, string> = {
   persona_not_enabled: "Persona is not enabled for this workspace",
   persona_disabled: "Persona is disabled",
@@ -121,7 +148,7 @@ export function personaErrorHint(err: ApiError): string | undefined {
     return "Workspace is in read-only mode. Write, build, chat, and research operations are currently disabled."
   }
   if (code === "api_scope_missing") {
-    return "This API key lacks the required permission scope (e.g. persona:read, persona:write, or persona:delete). Update or recreate the API key in Mizzen workspace settings."
+    return "This API key lacks the required permission scope. Update or recreate the API key in Mizzen workspace settings."
   }
   if (code === "persona_not_available") {
     return "This persona is not available (disabled, deleted, or not ready). Run `mizzen-cli persona list` to inspect available personas."
@@ -206,7 +233,9 @@ export function handleError(err: unknown): never {
     if (translations) error(translations)
     const validation = publishValidationDetails(err.details)
     if (validation) error(validation)
-    const hint = personaErrorHint(err)
+    const quota = quotaDetails(err)
+    if (quota) error(quota)
+    const hint = personaErrorHint(err) ?? (err.code ? CODE_HINTS[err.code] : undefined)
     if (hint) process.stderr.write(`Hint: ${hint}\n`)
   } else if (err instanceof Error) {
     error(err.message)

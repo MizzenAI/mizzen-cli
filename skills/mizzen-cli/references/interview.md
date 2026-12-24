@@ -101,6 +101,8 @@ mizzen-cli interview stats <slug>
 |------|------|
 | `--check` | 可选：发布前先调用 `/check` 运行 AI 质量检查（有 `error` 时以退出码 1 中止） |
 | `--no-auto-translate` | 严格模式：目标语言译文缺失时直接报错，不自动触发补齐 |
+| `--check-language <lang>` | `--check` 的输出语言（zh、en，默认 zh） |
+| `--confirm-quota-changes <token>` | 确认上次发布列出的配额变更（`quota_preview_token`）；须先经用户确认 |
 
 ## Workflow
 
@@ -183,6 +185,8 @@ mizzen-cli interview publish <slug> --no-auto-translate
 发布时服务端直接执行大纲可执行性校验，不再强制先运行 AI Study Check（需要时传 `--check`）。发布默认发送 `auto_translate: true`。后端返回 `TRANSLATIONS_IN_PROGRESS` 时，CLI 每 2 秒读取语言状态并展示进度，全部完整后再次发布。发布和轮询共用 10 分钟上限。超时后后台任务可能仍在运行，可重新执行发布命令。失败或仍缺段时，CLI 显示各语言缺失段数、任务错误和失败段落，并以退出码 1 终止。
 
 `--no-auto-translate` 发送 `auto_translate: false`。收到 `TRANSLATIONS_INCOMPLETE` 时，CLI 显示各语言缺失段数并以退出码 1 终止。
+
+配额调整：大纲改动影响已配置的配额（如删除了配额题选项）时，服务端返回 `QUOTA_CHANGE_CONFIRMATION_REQUIRED`（或预览过期时返回 `QUOTA_PREVIEW_STALE`）。CLI 会列出受影响的题目和 `quota_preview_token`，并以退出码 1 终止。**先把影响告知用户并获得确认**，再执行 `mizzen-cli interview publish <slug> --confirm-quota-changes <token>`。`QUOTA_PUBLISH_BLOCKED` 无法确认，须先修改大纲或配额。
 
 ## 复制、暂停与归档
 
