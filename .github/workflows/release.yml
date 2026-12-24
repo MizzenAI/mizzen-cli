@@ -1,0 +1,48 @@
+name: Release
+
+# Release: merge a PR that bumps package.json "version", then push tag v<version> on main.
+# Auth uses npm Trusted Publishing (GitHub OIDC): no npm token is stored.
+# The npm package must list MizzenAI/mizzen-cli + release.yml as its trusted publisher.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Pin npm (trusted publishing needs >= 11.5.1)
+        run: npm install -g npm@11.21.3
+
+      - name: Check tag matches package.json and is on main
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "${GITHUB_REF_NAME}" = "v${version}" || { echo "::error::tag ${GITHUB_REF_NAME} != package.json v${version}"; exit 1; }
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || { echo "::error::tag is not on main"; exit 1; }
+
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run bundle && node dist/index.js --version
+      - run: npm publish
