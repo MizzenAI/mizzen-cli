@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { MizzenClient } from "../client"
 import * as clientModule from "../client"
-import { fetchFgdTranscript, formatFgdTranscript } from "./fgd"
+import { fetchFgdRespondents, fetchFgdTranscript, formatFgdTranscript } from "./fgd"
 
 afterEach(() => mock.restore())
 
@@ -21,4 +21,11 @@ test("pages through the FGD transcript until next_cursor is empty", async () => 
     { path: "/interviews/demo/fgd/sessions/s1/transcript", params: { limit: "500", locale: "en", cursor: "c1" } },
   ])
   expect(formatFgdTranscript(items)).toBe("[00:05] 主持人: 大家好\n[1:02:05] (unknown): 你好")
+})
+
+test("fails instead of returning truncated FGD respondents", async () => {
+  const client = { get: async () => ({ items: [{}], questions: [], total: 2 }) }
+  spyOn(clientModule, "getClient").mockReturnValue(client as unknown as MizzenClient)
+
+  await expect(fetchFgdRespondents("demo", {})).rejects.toThrow("got 1 of 2")
 })

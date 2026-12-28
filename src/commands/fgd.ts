@@ -23,6 +23,15 @@ export function formatFgdTranscript(items: FgdTranscriptItem[]): string {
   return items.map((item) => `[${clock(item.session_started_at_ms)}] ${item.speaker_name ?? "(unknown)"}: ${item.text}`).join("\n")
 }
 
+// 后端受访者行接口单次最多返回上限行；被截断时明确失败，不输出看似完整的数据。
+export async function fetchFgdRespondents(slug: string, opts: LocaleOpts): Promise<FgdRespondentsPage> {
+  const data = await getClient().get<FgdRespondentsPage>(`/interviews/${slug}/fgd/respondents`, localeParams(opts))
+  if (data.total > data.items.length) {
+    throw new Error(`FGD respondents truncated: got ${data.items.length} of ${data.total}; this project is too large for the CLI`)
+  }
+  return data
+}
+
 export async function fetchFgdTranscript(slug: string, sessionId: string, opts: LocaleOpts): Promise<FgdTranscriptItem[]> {
   const client = getClient()
   const items: FgdTranscriptItem[] = []
@@ -50,7 +59,7 @@ export function registerFgdCommand(program: Command): void {
     .option("--locale <locale>", locale)
     .action(async (slug: string, opts: LocaleOpts) => {
       try {
-        const data = await getClient().get<FgdRespondentsPage>(`/interviews/${slug}/fgd/respondents`, localeParams(opts))
+        const data = await fetchFgdRespondents(slug, opts)
         const sessions = new Map<string, { row: FgdRespondentsPage["items"][number]["session"]; count: number }>()
         for (const item of data.items) {
           const entry = sessions.get(item.session.id) ?? { row: item.session, count: 0 }
@@ -80,7 +89,7 @@ export function registerFgdCommand(program: Command): void {
     .option("--json", "Output the full JSON (questions + per-question answers)")
     .action(async (slug: string, opts: LocaleOpts & { json?: boolean }) => {
       try {
-        const data = await getClient().get<FgdRespondentsPage>(`/interviews/${slug}/fgd/respondents`, localeParams(opts))
+        const data = await fetchFgdRespondents(slug, opts)
         if (opts.json) return printJsonDocument(data)
         printData(
           ["Session", "Respondent", "Summary"],
