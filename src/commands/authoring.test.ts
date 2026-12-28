@@ -126,11 +126,13 @@ describe("outline authoring commands", () => {
   })
 
   test("question add defaults open-ended follow-up to light, other types send none", async () => {
-    responses.push({ body: { action: "created" } }, { body: { action: "created" } })
+    responses.push({ body: { action: "created" } }, { body: { action: "created" } }, { body: { action: "created" } })
     await run("outline", "question", "add", "s1", "sec", "--text", "聊聊你的经历")
+    await run("outline", "question", "add", "s1", "sec", "--text", "展开讲讲", "--time-budget", "3")
     await run("outline", "question", "add", "s1", "sec", "--text", "选一个", "--type", "multiple_choice", "--options", "A,B")
     expect(calls[0]?.body).toEqual({ text: "聊聊你的经历", itemType: "question", questionType: "open_ended", followUp: "light" })
-    expect((calls[1]?.body as Record<string, unknown>)["followUp"]).toBeUndefined()
+    expect(calls[1]?.body).toMatchObject({ followUp: "timed", timeBudget: 3 })
+    expect((calls[2]?.body as Record<string, unknown>)["followUp"]).toBeUndefined()
   })
 
   test("outline edits that touch screening quotas list them and accept --confirm-quota-changes", async () => {
@@ -145,6 +147,20 @@ describe("outline authoring commands", () => {
     await run("outline", "question", "delete", "s1", "q1", "--confirm-quota-changes")
     expect(new URL(calls[0]!.url).search).toBe("")
     expect(new URL(calls[1]!.url).searchParams.get("confirm_quota_changes")).toBe("true")
+  })
+
+  test("section and option writes forward --confirm-quota-changes", async () => {
+    const outline = { outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
+      items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "multiple_choice", text: "Pick",
+        options: [{ id: "a", text: "A" }, { id: "b", text: "B" }] }] }] }
+    responses.push({ body: {} }, { body: outline }, { body: { action: "updated" } })
+    await run("outline", "section", "update", "s1", "sec", "-t", "新标题", "--confirm-quota-changes")
+    await run("outline", "question", "option", "delete", "s1", "q1", "b", "--confirm-quota-changes")
+    expect(calls.map((c) => [c.method, path(c), new URL(c.url).searchParams.get("confirm_quota_changes")])).toEqual([
+      ["PATCH", "/open/v1/interviews/s1/sections/sec", "true"],
+      ["GET", "/open/v1/interviews/s1/outline", null],
+      ["PATCH", "/open/v1/interviews/s1/questions/q1", "true"],
+    ])
   })
 
   test("section add/update send instruction and planned minutes", async () => {

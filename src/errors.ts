@@ -98,7 +98,8 @@ export function quotaDetails(err: ApiError): string {
   const lines = impacts.map((impact) =>
     `- ${impact.blocking ? "[blocking] " : ""}${impact.question_text ?? "-"}: ${impact.message ?? ""}`)
   const removed = Array.isArray(details["removed_question_ids"]) ? details["removed_question_ids"] as string[] : []
-  if (removed.length > 0) lines.push(`Screening quotas that would be removed (question ids): ${removed.join(", ")}`)
+  // Outline edits carry removed_question_ids instead of publish's quota_impacts; show one, not both.
+  if (impacts.length === 0 && removed.length > 0) lines.push(`Screening quotas that would be removed (question ids): ${removed.join(", ")}`)
   if (details["rescale"] === true) lines.push("Quota limits would be rescaled to the new response limit.")
   const token = details["quota_preview_token"]
   if (err.code !== "QUOTA_PUBLISH_BLOCKED" && typeof token === "string" && token) {

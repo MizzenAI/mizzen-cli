@@ -408,7 +408,7 @@ export function registerOutlineCommand(program: Command): void {
     .description("Add a question to a section")
     .option("--text <text>", "Question text (required unless --payload is used)")
     .option("--type <type>", "Question type: open_ended, multiple_choice, scale, submission, cascading, matrix, ranking, proportion, statement", "open_ended")
-    .option("--follow-up <level>", "Follow-up for open-ended questions: none, light, heavy, timed (default: light; FGD uses none)")
+    .option("--follow-up <level>", "Follow-up for open-ended questions: none, light, heavy, timed (default: light, or timed with --time-budget; deep interviews require timed)")
     .option("--time-budget <minutes>", "Time budget for timed follow-up (0.1-60 minutes)")
     .option("--options <opts>", "Comma-separated options; UUIDs are generated automatically (e.g. +全职,-学生,其他)")
     .option("--multi-select", "Allow multiple selections (for multiple_choice)")
@@ -444,8 +444,10 @@ export function registerOutlineCommand(program: Command): void {
           text: opts.text,
           ...buildQuestionDiscriminants(opts.type),
         }
-        // The server requires followUp on open-ended questions; default to the web editor's IDI level.
-        const followUp = opts.followUp ?? (opts.type === "open_ended" ? "light" : undefined)
+        // The server requires followUp on open-ended questions: --time-budget implies timed,
+        // otherwise use the web editor's IDI default. Deep interviews only accept timed.
+        const followUp = opts.followUp
+          ?? (opts.type === "open_ended" ? (opts.timeBudget !== undefined ? "timed" : "light") : undefined)
         if (followUp) body["followUp"] = followUp
         if (opts.timeBudget !== undefined) body["timeBudget"] = parseTimeBudget(opts.timeBudget)
         if (opts.options) body["options"] = parseOptions(opts.options)

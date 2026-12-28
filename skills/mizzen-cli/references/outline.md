@@ -192,7 +192,7 @@ mizzen-cli outline question reorder <slug> <section-id> <uuid1> <uuid2> <uuid3>
 |------|------|------|
 | `--text <text>` | 是（使用 `--payload` 时除外） | 题目内容 |
 | `--type <type>` | 否 | 题型：`open_ended`（默认）/ `multiple_choice` / `scale` / `submission` / `cascading` / `matrix` / `ranking` / `proportion` / `statement` |
-| `--follow-up <level>` | 否 | 仅开放题支持：`none` / `light` / `heavy` / `timed`；开放题省略时默认 `light`（FGD 应传 `none`） |
+| `--follow-up <level>` | 否 | 仅开放题支持：`none` / `light` / `heavy` / `timed`；开放题省略时默认 `light`，传了 `--time-budget` 则默认 `timed`；深访（deep interview）只接受 `timed` |
 | `--time-budget <minutes>` | `timed` 必填 | 限时追问的分钟数，范围 0.1–60 |
 | `--instructions <text>` | 否 | 仅开放题使用的 AI 追问引导（见 [instructions.md](../rules/instructions.md)） |
 | `--options <list>` | 选择题必填 | 逗号分隔的选项；CLI 自动为每个选项生成 UUID。`+` 前缀=approve，`-` 前缀=reject，无前缀=neutral |
