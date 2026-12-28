@@ -14,6 +14,7 @@ import { registerInsightsCommand } from "./commands/insights"
 import { registerMediaCommand } from "./commands/media"
 import { registerWalletCommand } from "./commands/wallet"
 import { registerPersonaCommand } from "./commands/persona"
+import { registerFgdCommand } from "./commands/fgd"
 import { checkForUpdate, runUpdateWorkerIfRequested } from "./update-notifier"
 import { setUpdateNotice, updateWarningMessage, warning, wasUpdateNoticeIncluded } from "./output"
 
@@ -48,6 +49,7 @@ function createProgram(version: string): Command {
   registerInsightsCommand(program)
   registerMediaCommand(program)
   registerPersonaCommand(program)
+  registerFgdCommand(program)
   registerWalletCommand(program)
   registerConfigCommand(program)
 

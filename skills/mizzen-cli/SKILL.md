@@ -63,6 +63,7 @@ Persona (persona_id)
 |----------|-----------|-----------|
 | "帮我设计一个访谈" | 走完整工作流（[workflow.md](rules/workflow.md)）：理解目标 → 设计大纲 → 确认 → 创建 | 不要跳过方法论直接 `interview create` |
 | "查看访谈数据" | `conversation list` → `conversation get/transcript/answers` | 不要用 `interview get`（那是看配置，不是看数据） |
+| "焦点小组 / FGD 数据" | `fgd sessions` → `fgd transcript/session/respondents` | FGD 项目不要用 `conversation` 命令 |
 | "有多少人参与了" | `interview stats <slug>` | 不要用 `conversation list` 手动计数 |
 | "分析结果 / 出报告" | `insight get` → 没有则 `insight generate` | 不要自己逐个读 conversation 手动总结 |
 | "修改题目" | 先 `outline show` 获取当前状态和 ID，再 `question update` | 不要凭记忆操作，先看当前大纲 |
@@ -128,6 +129,7 @@ Persona (persona_id)
 | `credits` | [interview.md](references/interview.md#积分余额) | 积分余额 |
 | `outline show/section/question`、`media upload` | [outline.md](references/outline.md) | 大纲查看、板块管理、题目管理、条件逻辑、素材上传 |
 | `conversation list/get/transcript/answers/export/hide/unhide` | [conversation.md](references/conversation.md) | 对话数据读取、导出及可见性管理 |
+| `fgd sessions/respondents/session/transcript/responses` | [fgd.md](references/fgd.md) | 焦点小组场次、受访者、逐字稿与设备作答读取 |
 | `insight get/generate` | [insight.md](references/insight.md) | 洞察报告获取与生成 |
 | `persona list/catalog/get/versions/portrait/disable/delete/background/sample/estimate/build/update/grouping/attachment/chat/research/task` | [persona.md](references/persona.md) | Persona 资产、样本、估分、构建、更新、自动分群、1v1/群聊对话、批量研究与任务管理 |
 | `auth/config` | [auth-config.md](references/auth-config.md) | API Key 管理、CLI 配置 |

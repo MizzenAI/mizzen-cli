@@ -141,3 +141,40 @@ export interface CollaborationLink {
   url: string | null
   password: string | null
 }
+
+// --- FGD (focus group) records ---
+
+export interface FgdRespondentSession {
+  id: string
+  title: string
+  session_number: number
+  status: string
+  started_at: string | null
+}
+
+export interface FgdRespondentRow {
+  participant_id: string
+  name: string
+  seat_index: number
+  session: FgdRespondentSession
+  summary: string | null
+  question_answers: Record<string, unknown>
+}
+
+export interface FgdRespondentsPage {
+  items: FgdRespondentRow[]
+  questions: Array<{ id: string; text: string }>
+  total: number
+}
+
+export interface FgdTranscriptItem {
+  id: string
+  session_started_at_ms: number
+  speaker_name: string | null
+  text: string
+}
+
+export interface FgdTranscriptPage {
+  items: FgdTranscriptItem[]
+  next_cursor: string | null
+}
