@@ -1,13 +1,12 @@
 import { Command } from "commander"
 import { writeFileSync } from "node:fs"
 import { getClient, type QueryParams } from "../../client"
-import { handleError } from "../../errors"
 import { colorStatus } from "../../format"
 import { info, printData, printJsonDocument, printKeyValue, success } from "../../output"
 import {
-  asList,
+  personaAction,
+  requireList,
   asRecord,
-  extractTaskId,
   formatSimpleValue,
   formatTaskError,
   formatTaskProgress,
@@ -18,12 +17,11 @@ import {
   printObjectSummary,
   readJsonInput,
   resolveIdempotencyKey,
-  resolveWaitOptions,
   truncate,
-  uploadPersonaAttachments,
-  waitForPersonaTask,
 } from "./helpers"
-import type { AsyncTaskAccepted, AttachmentRef, BatchQuestionsSpec, ResearchRequest } from "./types"
+import { uploadPersonaAttachments, validateResearchAttachments } from "./attachments"
+import { submitPersonaTask, taskCommand, type TaskOptions } from "./tasks"
+import type { BatchQuestionsSpec, ResearchRequest } from "./types"
 
 const VALID_BATCH_FORMATS = new Set(["auto", "open", "single", "multiple", "rating", "numeric", "ranking"])
 const VALID_REVIEW_MODES = new Set(["single", "compare", "version"])
@@ -51,7 +49,7 @@ function renderResearchResult(data: Record<string, unknown>): void {
   if (Array.isArray(data["questions"])) pairs.push(["Questions", String(data["questions"].length)])
   if (Array.isArray(data["interviews"])) pairs.push(["Interviews", String(data["interviews"].length)])
   if (Array.isArray(data["materials"])) pairs.push(["Materials", String(data["materials"].length)])
-  const summary = data["batch_summary"] ?? data["summary"]
+  const summary = data["batch_summary"]
   if (typeof summary === "string" && summary) pairs.push(["Summary", summary])
   if (pairs.length > 0) {
     printKeyValue(pairs)
@@ -77,7 +75,6 @@ function renderResearchResult(data: Record<string, unknown>): void {
           truncate(rec["summary"] ?? "-", 72),
         ]
       }),
-      data,
     )
   }
 
@@ -95,50 +92,10 @@ function renderResearchResult(data: Record<string, unknown>): void {
   }
 }
 
-async function submitResearchRequest(
-  body: Record<string, unknown>,
-  opts: {
-    wait?: boolean
-    pollInterval?: string
-    waitTimeout?: string
-    json?: boolean
-  },
-): Promise<void> {
-  const waitOpts = opts.wait ? resolveWaitOptions(opts) : undefined
-  const client = getClient()
-  const accepted = await client.post<AsyncTaskAccepted>("/personas/research", body)
-
-  if (opts.wait) {
-    const taskId = extractTaskId(accepted)
-    await waitForPersonaTask(client, taskId, waitOpts)
-    const rawResult = await client.get<Record<string, unknown>>(`/personas/research/${encodeURIComponent(taskId)}`)
-    const result =
-      rawResult && typeof rawResult === "object" && !Array.isArray(rawResult) && !Object.hasOwn(rawResult, "task_id")
-        ? { task_id: taskId, ...rawResult }
-        : rawResult
-    if (opts.json) {
-      printJsonDocument(result)
-      return
-    }
-    success(`Research task ${taskId} finished`)
-    renderResearchResult(result)
-    return
-  }
-
-  if (opts.json) {
-    printJsonDocument(accepted)
-    return
-  }
-  const taskId = accepted.task_id ?? accepted.id ?? "-"
-  success(`Research task queued: ${taskId}`)
-  printKeyValue([
-    ["Task ID", taskId],
-    ["Status", colorStatus(accepted.status ?? "queued")],
-  ])
-  if (taskId !== "-") {
-    info(`Check progress: mizzen-cli persona task get ${taskId}`)
-    info(`Fetch results: mizzen-cli persona research get ${taskId}`)
-  }
+function submitResearchRequest(body: object, opts: TaskOptions): Promise<void> {
+  return submitPersonaTask("/personas/research", body, opts, "Research task", {
+    command: "research", render: renderResearchResult,
+  })
 }
 
 export function registerPersonaResearchCommands(persona: Command): void {
@@ -152,41 +109,33 @@ export function registerPersonaResearchCommands(persona: Command): void {
     .option("--after <cursor>", "Pagination cursor")
     .option("--limit <n>", "Maximum number of projects to return")
     .option("--json", "Output raw JSON")
-    .action(async (opts: { after?: string; limit?: string; json?: boolean }) => {
-      try {
-        const params: QueryParams = {}
-        if (opts.after !== undefined) params["after"] = opts.after
-        if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
+    .action(personaAction(async (opts: { after?: string; limit?: string; json?: boolean }) => {
+      const params: QueryParams = {}
+      if (opts.after !== undefined) params["after"] = opts.after
+      if (opts.limit !== undefined) params["limit"] = parsePositiveInt(opts.limit, "--limit")
 
-        const data = await getClient().get<Record<string, unknown>>("/personas/research/projects", params)
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+      const data = await getClient().get<{
+        items: Array<{ id: string; title: string; status: string; updated_at: string | null }>
+        next_after: string | null
+      }>("/personas/research/projects", params)
+      if (opts.json) return printJsonDocument(data)
 
-        const items = asList<Record<string, unknown>>(data)
-        if (items.length === 0) {
-          info("No research projects found.")
-          return
-        }
+      const items = requireList(data.items)
+      if (!items.length) return info("No research projects found.")
 
-        printData(
-          ["Project ID", "Title", "Status", "Updated"],
-          items.map((p) => [
-            String(p["id"] ?? "-"),
-            truncate(p["title"] ?? p["name"] ?? "(untitled)", 48),
-            typeof p["status"] === "string" ? colorStatus(p["status"]) : "-",
-            formatTimestamp(p["updated_at"] ?? p["created_at"]),
-          ]),
-          data,
-        )
-        if (typeof data["next_after"] === "string" && data["next_after"]) {
-          info(`Next cursor: --after ${data["next_after"]}`)
-        }
-      } catch (err) {
-        handleError(err)
+      printData(
+        ["Project ID", "Title", "Status", "Updated"],
+        items.map((p) => [
+          p.id,
+          truncate(p.title, 48),
+          colorStatus(p.status),
+          formatTimestamp(p.updated_at),
+        ]),
+      )
+      if (typeof data["next_after"] === "string" && data["next_after"]) {
+        info(`Next cursor: --after ${data["next_after"]}`)
       }
-    })
+    }))
 
   research
     .command("plan")
@@ -195,128 +144,92 @@ export function registerPersonaResearchCommands(persona: Command): void {
     .option("--file <path>", "Path to ResearchRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
     .option("--json", "Output raw JSON")
-    .action(async (opts: { input?: string; file?: string; idempotencyKey?: string; json?: boolean }) => {
-      try {
-        const body = { ...readJsonInput(opts, { required: true })! }
-        body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
-        const data = await getClient().post<Record<string, unknown>>("/personas/research/batch-plan", body)
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
-        const pairs: Array<[string, string]> = []
-        if (typeof data["action"] === "string") pairs.push(["Action", data["action"]])
-        if (typeof data["reply"] === "string" && data["reply"]) pairs.push(["Reply", data["reply"]])
-        if (Array.isArray(data["questions"])) pairs.push(["Questions", String(data["questions"].length)])
-        if (pairs.length > 0) {
-          printKeyValue(pairs)
-        } else {
-          printObjectSummary(data)
-        }
-        if (Array.isArray(data["questions"]) && data["questions"].length > 0) {
-          process.stdout.write("\nPlanned Questions:\n")
-          for (let i = 0; i < data["questions"].length; i++) {
-            const q = data["questions"][i]
-            const text = typeof q === "string" ? q : JSON.stringify(q)
-            process.stdout.write(`  ${i + 1}. ${text}\n`)
-          }
-        }
-      } catch (err) {
-        handleError(err)
+    .action(personaAction(async (opts: { input?: string; file?: string; idempotencyKey?: string; json?: boolean }) => {
+      const body = { ...readJsonInput(opts, { required: true })! }
+      body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
+      validateResearchAttachments(asRecord(body.spec))
+      const data = await getClient().post<Record<string, unknown>>("/personas/research/batch-plan", body)
+      if (opts.json) return printJsonDocument(data)
+      const pairs: Array<[string, string]> = []
+      if (typeof data["action"] === "string") pairs.push(["Action", data["action"]])
+      if (typeof data["reply"] === "string" && data["reply"]) pairs.push(["Reply", data["reply"]])
+      if (Array.isArray(data["questions"])) pairs.push(["Questions", String(data["questions"].length)])
+      if (pairs.length > 0) {
+        printKeyValue(pairs)
+      } else {
+        printObjectSummary(data)
       }
-    })
+      if (Array.isArray(data["questions"]) && data["questions"].length > 0) {
+        process.stdout.write("\nPlanned Questions:\n")
+        for (let i = 0; i < data["questions"].length; i++) {
+          const q = data["questions"][i]
+          const text = typeof q === "string" ? q : JSON.stringify(q)
+          process.stdout.write(`  ${i + 1}. ${text}\n`)
+        }
+      }
+    }))
 
-  research
-    .command("run")
+  taskCommand(research, "run", "Wait for research and print results")
     .description("Run batch research from a full ResearchRequest JSON payload")
     .option("--input <json>", "Full ResearchRequest JSON string")
     .option("--file <path>", "Path to ResearchRequest JSON file (use '-' for stdin)")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for research task to finish and print results")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(personaAction(async (opts: TaskOptions & {
       input?: string
       file?: string
       idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
-      try {
-        const body = { ...readJsonInput(opts, { required: true })! }
-        body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
-        await submitResearchRequest(body, opts)
-      } catch (err) {
-        handleError(err)
-      }
-    })
+      const body = { ...readJsonInput(opts, { required: true })! }
+      body["idempotency_key"] = resolveIdempotencyKey(opts.idempotencyKey, body)
+      validateResearchAttachments(asRecord(body.spec))
+      await submitResearchRequest(body, opts)
+    }))
 
-  research
-    .command("interview")
+  taskCommand(research, "interview", "Wait for research and print results")
     .description("Run simulated interview research against an interview project")
     .requiredOption("--project-id <uuid>", "Interview project UUID (from `persona research projects`)")
     .requiredOption("--personas <ids...>", "Persona UUIDs (space or comma separated)")
     .option("--focus <questions...>", "Report focus questions")
-    .option("--batch-thread-id <uuid>", "Continue an existing batch thread UUID")
-    .option("--previous-round-id <uuid>", "Previous batch round UUID")
+    .option("--batch-thread-id <uuid>", "Forward a batch thread UUID (current API rejects interview continuations)")
+    .option("--previous-round-id <uuid>", "Forward the previous round UUID with --batch-thread-id")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for research task to finish and print results")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(personaAction(async (opts: TaskOptions & {
       projectId: string
       personas: string[]
       focus?: string[]
       batchThreadId?: string
       previousRoundId?: string
       idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
-      try {
-        const personaIds = normalizeIdList(opts.personas)
-        if (personaIds.length === 0) throw new Error("--personas must include at least one persona ID")
+      const personaIds = normalizeIdList(opts.personas)
+      if (personaIds.length === 0) throw new Error("--personas must include at least one persona ID")
 
-        const body: ResearchRequest = {
-          idempotency_key: resolveIdempotencyKey(opts.idempotencyKey),
-          persona_ids: personaIds,
-          ...(opts.batchThreadId ? { batch_thread_id: opts.batchThreadId } : {}),
-          ...(opts.previousRoundId ? { previous_batch_round_id: opts.previousRoundId } : {}),
-          spec: {
-            kind: "interview",
-            project_id: opts.projectId,
-            ...(opts.focus && opts.focus.length > 0 ? { report_focus_questions: opts.focus } : {}),
-          },
-        }
-        await submitResearchRequest(body as unknown as Record<string, unknown>, opts)
-      } catch (err) {
-        handleError(err)
+      const body: ResearchRequest = {
+        idempotency_key: resolveIdempotencyKey(opts.idempotencyKey),
+        persona_ids: personaIds,
+        ...(opts.batchThreadId ? { batch_thread_id: opts.batchThreadId } : {}),
+        ...(opts.previousRoundId ? { previous_batch_round_id: opts.previousRoundId } : {}),
+        spec: {
+          kind: "interview",
+          project_id: opts.projectId,
+          ...(opts.focus && opts.focus.length > 0 ? { report_focus_questions: opts.focus } : {}),
+        },
       }
-    })
+      await submitResearchRequest(body, opts)
+    }))
 
-  research
-    .command("ask")
+  taskCommand(research, "ask", "Wait for research and print results")
     .description("Run batch Q&A research across personas (use --prompt OR --question)")
     .requiredOption("--personas <ids...>", "Persona UUIDs (space or comma separated)")
     .option("--prompt <text>", "Natural-language research prompt (mutually exclusive with --question)")
     .option("--question <q...>", "Explicit open-ended questions (mutually exclusive with --prompt)")
     .option("--format <fmt>", "Answer format (only with --prompt): auto, open, single, multiple, rating, numeric, ranking")
     .option("--reply-only", "Return replies only without summary (only with --prompt)")
-    .option("--attach <files...>", "Upload and attach reference files (only with --prompt)")
+    .option("--attach <files...>", "Up to 16 non-video files, 20 MiB each (only with --prompt)")
     .option("--batch-thread-id <uuid>", "Continue an existing batch thread UUID")
     .option("--previous-round-id <uuid>", "Previous batch round UUID")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for research task to finish and print results")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(personaAction(async (opts: TaskOptions & {
       personas: string[]
       prompt?: string
       question?: string[]
@@ -326,94 +239,82 @@ export function registerPersonaResearchCommands(persona: Command): void {
       batchThreadId?: string
       previousRoundId?: string
       idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
-      try {
-        const personaIds = normalizeIdList(opts.personas)
-        if (personaIds.length === 0) throw new Error("--personas must include at least one persona ID")
+      const personaIds = normalizeIdList(opts.personas)
+      if (personaIds.length === 0) throw new Error("--personas must include at least one persona ID")
 
-        const hasPrompt = opts.prompt !== undefined
-        const hasQuestions = opts.question !== undefined && opts.question.length > 0
-        if (hasPrompt && hasQuestions) {
-          throw new Error("--prompt and --question cannot be used together")
-        }
-        if (!hasPrompt && !hasQuestions) {
-          throw new Error("Provide either --prompt <text> or --question <q...>")
-        }
-
-        if (opts.format !== undefined && !VALID_BATCH_FORMATS.has(opts.format)) {
-          throw new Error(`--format must be one of: ${[...VALID_BATCH_FORMATS].join(", ")}`)
-        }
-
-        if (hasQuestions) {
-          const disallowed = [
-            opts.format !== undefined ? "--format" : undefined,
-            opts.replyOnly ? "--reply-only" : undefined,
-            opts.attach && opts.attach.length > 0 ? "--attach" : undefined,
-          ].filter(Boolean)
-          if (disallowed.length > 0) {
-            throw new Error(
-              `${disallowed.join(", ")} can only be used with --prompt (not with --question). `
-              + "For structured choice/rating questions, use `persona research run --input/--file`.",
-            )
-          }
-        }
-
-        const spec: BatchQuestionsSpec = { kind: "batch_qa" }
-        if (hasPrompt) {
-          if (!opts.prompt!.trim()) {
-            throw new Error("--prompt must not be empty")
-          }
-          spec.prompt = opts.prompt
-          if (opts.format !== undefined) {
-            spec.answer_format = opts.format as BatchQuestionsSpec["answer_format"]
-          }
-          if (opts.replyOnly) spec.reply_only = true
-          if (opts.attach && opts.attach.length > 0) {
-            spec.attachments = await uploadPersonaAttachments(opts.attach)
-          }
-        } else {
-          if (opts.question!.some((q) => !q.trim())) {
-            throw new Error("--question entries must not be empty")
-          }
-          spec.questions = opts.question
-        }
-
-        const body: ResearchRequest = {
-          idempotency_key: resolveIdempotencyKey(opts.idempotencyKey),
-          persona_ids: personaIds,
-          ...(opts.batchThreadId ? { batch_thread_id: opts.batchThreadId } : {}),
-          ...(opts.previousRoundId ? { previous_batch_round_id: opts.previousRoundId } : {}),
-          spec,
-        }
-        await submitResearchRequest(body as unknown as Record<string, unknown>, opts)
-      } catch (err) {
-        handleError(err)
+      const hasPrompt = opts.prompt !== undefined
+      const hasQuestions = opts.question !== undefined && opts.question.length > 0
+      if (hasPrompt && hasQuestions) {
+        throw new Error("--prompt and --question cannot be used together")
       }
-    })
+      if (!hasPrompt && !hasQuestions) {
+        throw new Error("Provide either --prompt <text> or --question <q...>")
+      }
 
-  research
-    .command("review")
+      if (opts.format !== undefined && !VALID_BATCH_FORMATS.has(opts.format)) {
+        throw new Error(`--format must be one of: ${[...VALID_BATCH_FORMATS].join(", ")}`)
+      }
+
+      if (hasQuestions) {
+        const disallowed = [
+          opts.format !== undefined ? "--format" : undefined,
+          opts.replyOnly ? "--reply-only" : undefined,
+          opts.attach && opts.attach.length > 0 ? "--attach" : undefined,
+        ].filter(Boolean)
+        if (disallowed.length > 0) {
+          throw new Error(
+            `${disallowed.join(", ")} can only be used with --prompt (not with --question). `
+            + "For structured choice/rating questions, use `persona research run --input/--file`.",
+          )
+        }
+      }
+
+      const idempotencyKey = resolveIdempotencyKey(opts.idempotencyKey)
+      const spec: BatchQuestionsSpec = { kind: "batch_qa" }
+      if (hasPrompt) {
+        if (!opts.prompt!.trim()) {
+          throw new Error("--prompt must not be empty")
+        }
+        spec.prompt = opts.prompt
+        if (opts.format !== undefined) {
+          spec.answer_format = opts.format as BatchQuestionsSpec["answer_format"]
+        }
+        if (opts.replyOnly) spec.reply_only = true
+        if (opts.attach && opts.attach.length > 0) {
+          spec.attachments = await uploadPersonaAttachments(opts.attach, { kind: "batch_qa" })
+        }
+      } else {
+        if (opts.question!.some((q) => !q.trim())) {
+          throw new Error("--question entries must not be empty")
+        }
+        spec.questions = opts.question
+      }
+
+      const body: ResearchRequest = {
+        idempotency_key: idempotencyKey,
+        persona_ids: personaIds,
+        ...(opts.batchThreadId ? { batch_thread_id: opts.batchThreadId } : {}),
+        ...(opts.previousRoundId ? { previous_batch_round_id: opts.previousRoundId } : {}),
+        spec,
+      }
+      await submitResearchRequest(body, opts)
+    }))
+
+  taskCommand(research, "review", "Wait for research and print results")
     .description("Run product review research across personas")
     .option("--personas <ids...>", "Persona UUIDs (space or comma separated)")
     .option("--objective <text>", "Review objective")
     .option("--question <text>", "Core review question")
     .option("--mode <mode>", "Target mode: single, compare, version")
     .option("--discuss", "Enable group discussion among personas")
-    .option("--attach <files...>", "Upload and attach review materials")
+    .option("--attach <files...>", "Up to 16 materials, 1 video per object (MP4/MOV/WebM ≤100 MiB), other files ≤20 MiB")
     .option("--input <json>", "Base ProductReview spec or full ResearchRequest JSON string")
     .option("--file <path>", "Path to JSON file (use '-' for stdin)")
     .option("--batch-thread-id <uuid>", "Continue an existing batch thread UUID")
     .option("--previous-round-id <uuid>", "Previous batch round UUID")
     .option("--idempotency-key <key>", "Idempotency key (auto-generated UUIDv4 if omitted)")
-    .option("--wait", "Wait for research task to finish and print results")
-    .option("--poll-interval <seconds>", "Task polling interval in seconds (default: 2)")
-    .option("--wait-timeout <seconds>", "Maximum wait time in seconds (default: 600)")
-    .option("--json", "Output raw JSON")
-    .action(async (opts: {
+    .action(personaAction(async (opts: TaskOptions & {
       personas?: string[]
       objective?: string
       question?: string
@@ -425,207 +326,158 @@ export function registerPersonaResearchCommands(persona: Command): void {
       batchThreadId?: string
       previousRoundId?: string
       idempotencyKey?: string
-      wait?: boolean
-      pollInterval?: string
-      waitTimeout?: string
-      json?: boolean
     }) => {
-      try {
-        const raw = readJsonInput(opts)
-        let requestBase: Record<string, unknown> = {}
-        let specBase: Record<string, unknown> = {}
-
-        if (raw) {
-          if (raw["spec"] && typeof raw["spec"] === "object" && !Array.isArray(raw["spec"])) {
-            requestBase = { ...raw }
-            specBase = { ...(raw["spec"] as Record<string, unknown>) }
-          } else {
-            specBase = { ...raw }
-          }
-        }
-
-        const personaIdsFromFlag = normalizeIdList(opts.personas)
-        const personaIds = personaIdsFromFlag.length > 0
-          ? personaIdsFromFlag
-          : Array.isArray(requestBase["persona_ids"])
-            ? (requestBase["persona_ids"] as string[])
-            : []
-
-        if (personaIds.length === 0) {
-          throw new Error("--personas (or persona_ids in --input/--file) is required")
-        }
-
-        const spec: Record<string, unknown> = {
-          ...specBase,
-          kind: "product_review",
-        }
-        if (opts.objective !== undefined) spec["objective"] = opts.objective
-        if (opts.question !== undefined) spec["question"] = opts.question
-        if (opts.mode !== undefined) {
-          if (!VALID_REVIEW_MODES.has(opts.mode)) {
-            throw new Error(`--mode must be one of: ${[...VALID_REVIEW_MODES].join(", ")}`)
-          }
-          spec["target_mode"] = opts.mode
-        }
-        if (opts.discuss) spec["discuss"] = true
-
-        if (typeof spec["objective"] !== "string" || !spec["objective"].trim()) {
-          throw new Error("--objective (or spec.objective in --input/--file) is required")
-        }
-        if (typeof spec["question"] !== "string" || !spec["question"].trim()) {
-          throw new Error("--question (or spec.question in --input/--file) is required")
-        }
-
-        // Validate everything above before uploading any attachments.
-        if (opts.attach && opts.attach.length > 0) {
-          const uploaded = await uploadPersonaAttachments(opts.attach)
-          const existing = Array.isArray(spec["attachments"]) ? (spec["attachments"] as AttachmentRef[]) : []
-          spec["attachments"] = [...existing, ...uploaded]
-        }
-
-        const body: Record<string, unknown> = {
-          ...requestBase,
-          idempotency_key: resolveIdempotencyKey(opts.idempotencyKey, requestBase),
-          persona_ids: personaIds,
-          spec,
-        }
-        if (opts.batchThreadId) body["batch_thread_id"] = opts.batchThreadId
-        if (opts.previousRoundId) body["previous_batch_round_id"] = opts.previousRoundId
-
-        await submitResearchRequest(body, opts)
-      } catch (err) {
-        handleError(err)
+      const raw = readJsonInput(opts) ?? {}
+      const requestBase = Object.hasOwn(raw, "spec") ? raw : {}
+      const specBase = Object.hasOwn(raw, "spec") ? asRecord(raw.spec) : raw
+      if (specBase.kind !== undefined && specBase.kind !== "product_review") {
+        throw new Error("research review requires a product_review spec")
       }
-    })
+      const personaIdsFromFlag = normalizeIdList(opts.personas)
+      const personaIds = personaIdsFromFlag.length > 0
+        ? personaIdsFromFlag
+        : Array.isArray(requestBase["persona_ids"])
+          ? (requestBase["persona_ids"] as string[])
+          : []
+
+      if (personaIds.length === 0) {
+        throw new Error("--personas (or persona_ids in --input/--file) is required")
+      }
+
+      const spec: Record<string, unknown> = {
+        ...specBase,
+        kind: "product_review",
+      }
+      if (opts.objective !== undefined) spec["objective"] = opts.objective
+      if (opts.question !== undefined) spec["question"] = opts.question
+      if (opts.mode !== undefined) {
+        if (!VALID_REVIEW_MODES.has(opts.mode)) {
+          throw new Error(`--mode must be one of: ${[...VALID_REVIEW_MODES].join(", ")}`)
+        }
+        spec["target_mode"] = opts.mode
+      }
+      if (opts.discuss) spec["discuss"] = true
+
+      if (typeof spec["objective"] !== "string" || !spec["objective"].trim()) {
+        throw new Error("--objective (or spec.objective in --input/--file) is required")
+      }
+      if (typeof spec["question"] !== "string" || !spec["question"].trim()) {
+        throw new Error("--question (or spec.question in --input/--file) is required")
+      }
+
+      const body: Record<string, unknown> = {
+        ...requestBase,
+        idempotency_key: resolveIdempotencyKey(opts.idempotencyKey, requestBase),
+        persona_ids: personaIds,
+        spec,
+      }
+      if (opts.batchThreadId) body["batch_thread_id"] = opts.batchThreadId
+      if (opts.previousRoundId) body["previous_batch_round_id"] = opts.previousRoundId
+
+      if (opts.attach?.length) {
+        spec.attachments = await uploadPersonaAttachments(opts.attach, {
+          kind: "product_review", attachments: spec.attachments, objects: spec.objects,
+        })
+      } else {
+        validateResearchAttachments(spec)
+      }
+      await submitResearchRequest(body, opts)
+    }))
 
   research
     .command("get <task-id>")
     .description("Get batch research result by task ID")
     .option("--json", "Output raw JSON")
-    .action(async (taskId: string, opts: { json?: boolean }) => {
-      try {
-        const data = await getClient().get<Record<string, unknown>>(`/personas/research/${encodeURIComponent(taskId)}`)
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
-        renderResearchResult(data)
-      } catch (err) {
-        handleError(err)
-      }
-    })
+    .action(personaAction(async (taskId: string, opts: { json?: boolean }) => {
+      const data = await getClient().get<Record<string, unknown>>(`/personas/research/${encodeURIComponent(taskId)}`)
+      if (opts.json) return printJsonDocument(data)
+      renderResearchResult(data)
+    }))
 
   research
     .command("rounds <task-id>")
     .description("List rounds for a batch research task")
     .option("--json", "Output raw JSON")
-    .action(async (taskId: string, opts: { json?: boolean }) => {
-      try {
-        const data = await getClient().get<Record<string, unknown>>(`/personas/research/${encodeURIComponent(taskId)}/rounds`)
-        if (opts.json) {
-          printJsonDocument(data)
-          return
-        }
+    .action(personaAction(async (taskId: string, opts: { json?: boolean }) => {
+      const data = await getClient().get<{
+        research_kind: string
+        persona_ids: string[]
+        can_continue: boolean
+        rounds: Array<{ id: string; prompt: string | null; objective: string | null; status: string; progress: object; error: unknown }>
+      }>(`/personas/research/${encodeURIComponent(taskId)}/rounds`)
+      if (opts.json) return printJsonDocument(data)
 
-        const headerPairs: Array<[string, string]> = []
-        if (typeof data["research_kind"] === "string") headerPairs.push(["Research Kind", data["research_kind"]])
-        if (Array.isArray(data["persona_ids"])) headerPairs.push(["Personas", String(data["persona_ids"].length)])
-        if (typeof data["can_continue"] === "boolean") headerPairs.push(["Can Continue", data["can_continue"] ? "yes" : "no"])
-        if (headerPairs.length > 0) printKeyValue(headerPairs)
+      const headerPairs: Array<[string, string]> = []
+      if (typeof data["research_kind"] === "string") headerPairs.push(["Research Kind", data["research_kind"]])
+      if (Array.isArray(data["persona_ids"])) headerPairs.push(["Personas", String(data["persona_ids"].length)])
+      if (typeof data["can_continue"] === "boolean") headerPairs.push(["Can Continue", data["can_continue"] ? "yes" : "no"])
+      if (headerPairs.length > 0) printKeyValue(headerPairs)
 
-        const items = asList<Record<string, unknown>>(data["rounds"] ?? data)
-        if (items.length === 0) {
-          info("No rounds found for this research task.")
-          return
-        }
+      const items = requireList(data.rounds)
+      if (!items.length) return info("No rounds found for this research task.")
 
-        if (headerPairs.length > 0) process.stdout.write("\n")
-        printData(
-          ["#", "Round ID", "Status", "Progress", "Prompt / Objective"],
-          items.map((r, idx) => {
-            const summaryParts = [
-              typeof r["objective"] === "string" && r["objective"].trim() ? r["objective"].trim() : undefined,
-              typeof r["prompt"] === "string" && r["prompt"].trim() ? r["prompt"].trim() : undefined,
-            ].filter(Boolean)
-            const errorText = formatTaskError(r["error"])
-            const promptCell = summaryParts.length > 0
-              ? truncate(summaryParts.join(" · ") + (errorText ? ` [error: ${errorText}]` : ""), 60)
-              : errorText
-                ? truncate(`error: ${errorText}`, 60)
-                : "-"
-            return [
-              String(r["round_no"] ?? r["index"] ?? idx + 1),
-              String(r["id"] ?? r["round_id"] ?? "-"),
-              typeof r["status"] === "string" ? colorStatus(r["status"]) : "-",
-              formatTaskProgress(r["progress"]),
-              promptCell,
-            ]
-          }),
-          data,
-        )
-      } catch (err) {
-        handleError(err)
-      }
-    })
+      if (headerPairs.length > 0) process.stdout.write("\n")
+      printData(
+        ["#", "Round ID", "Status", "Progress", "Prompt / Objective"],
+        items.map((r, idx) => {
+          const summaryParts = [
+            typeof r["objective"] === "string" && r["objective"].trim() ? r["objective"].trim() : undefined,
+            typeof r["prompt"] === "string" && r["prompt"].trim() ? r["prompt"].trim() : undefined,
+          ].filter(Boolean)
+          const errorText = formatTaskError(r["error"])
+          const promptCell = summaryParts.length > 0
+            ? truncate(summaryParts.join(" · ") + (errorText ? ` [error: ${errorText}]` : ""), 60)
+            : errorText
+              ? truncate(`error: ${errorText}`, 60)
+              : "-"
+          return [
+            String(idx + 1),
+            r.id,
+            colorStatus(r.status),
+            formatTaskProgress(r["progress"]),
+            promptCell,
+          ]
+        }),
+      )
+    }))
 
   research
     .command("material <task-id> <index>")
     .description("Download a research material by 0-based index")
     .option("-o, --output <path>", "Save material bytes to local file path")
     .option("--json", "Output metadata JSON")
-    .action(async (taskId: string, rawIndex: string, opts: { output?: string; json?: boolean }) => {
-      try {
-        const index = parseNonNegativeInt(rawIndex, "<index>")
-        const res = await getClient().getBinary(`/personas/research/${encodeURIComponent(taskId)}/materials/${index}`)
+    .action(personaAction(async (taskId: string, rawIndex: string, opts: { output?: string; json?: boolean }) => {
+      const index = parseNonNegativeInt(rawIndex, "<index>")
+      const res = await getClient().getBinary(`/personas/research/${encodeURIComponent(taskId)}/materials/${index}`)
 
-        if (opts.output) {
-          writeFileSync(opts.output, res.data)
-          if (opts.json) {
-            printJsonDocument({
-              path: opts.output,
-              content_type: res.contentType,
-              bytes: res.data.byteLength,
-              ...(res.filename ? { filename: res.filename } : {}),
-            })
-            return
-          }
-          success(`Saved material #${index} (${res.data.byteLength} bytes, ${res.contentType}) to ${opts.output}`)
-          return
-        }
-
-        const textLike = isTextContentType(res.contentType)
-        if (opts.json) {
-          const payload: Record<string, unknown> = {
-            content_type: res.contentType,
-            bytes: res.data.byteLength,
-            ...(res.filename ? { filename: res.filename } : {}),
-          }
-          if (textLike) {
-            payload["text"] = new TextDecoder("utf-8").decode(res.data)
-          } else {
-            payload["saved"] = false
-            payload["hint"] = `Pass --output ${res.filename ?? `material-${index}`} to save binary content`
-          }
-          printJsonDocument(payload)
-          return
-        }
-
-        if (textLike) {
-          process.stdout.write(new TextDecoder("utf-8").decode(res.data))
-          if (res.data.byteLength > 0 && res.data[res.data.byteLength - 1] !== 0x0a) {
-            process.stdout.write("\n")
-          }
-        } else {
-          const suggested = res.filename ?? `material-${index}`
-          printKeyValue([
-            ["Content-Type", res.contentType],
-            ["Size", `${res.data.byteLength} bytes`],
-            ["Filename", formatSimpleValue(res.filename)],
-          ])
-          info(`Binary material not printed to terminal. Save it with: mizzen-cli persona research material ${taskId} ${index} --output ${suggested}`)
-        }
-      } catch (err) {
-        handleError(err)
+      const metadata = {
+        content_type: res.contentType,
+        bytes: res.data.byteLength,
+        ...(res.filename ? { filename: res.filename } : {}),
       }
-    })
+      if (opts.output) {
+        writeFileSync(opts.output, res.data)
+        if (opts.json) return printJsonDocument({ path: opts.output, ...metadata })
+        return success(`Saved material #${index} (${res.data.byteLength} bytes, ${res.contentType}) to ${opts.output}`)
+      }
+
+      if (isTextContentType(res.contentType)) {
+        const text = new TextDecoder("utf-8").decode(res.data)
+        if (opts.json) return printJsonDocument({ ...metadata, text })
+        process.stdout.write(text)
+        if (res.data.byteLength > 0 && res.data.at(-1) !== 0x0a) process.stdout.write("\n")
+      } else {
+        const suggested = res.filename ?? `material-${index}`
+        if (opts.json) {
+          const hint = `Pass --output ${suggested} to save binary content`
+          return printJsonDocument({ ...metadata, saved: false, hint })
+        }
+        printKeyValue([
+          ["Content-Type", res.contentType],
+          ["Size", `${res.data.byteLength} bytes`],
+          ["Filename", formatSimpleValue(res.filename)],
+        ])
+        info(`Binary material not printed to terminal. Save it with: mizzen-cli persona research material ${taskId} ${index} --output ${suggested}`)
+      }
+    }))
 }
