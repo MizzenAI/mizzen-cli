@@ -7,7 +7,7 @@ import * as auth from "../auth"
 import * as config from "../config"
 import { ConfigSchema } from "../types/config"
 import { handleError } from "../errors"
-import { parseConfigJson, parseResearchMode, registerInterviewsCommand } from "./interviews"
+import { parseConfigJson, registerInterviewsCommand } from "./interviews"
 import { mediaContentType, registerMediaCommand } from "./media"
 import { mergeScaleValueLabels, parseLogic, parsePlannedMinutes, registerOutlineCommand } from "./questions"
 import { registerWalletCommand } from "./wallet"
@@ -63,12 +63,10 @@ describe("parsers", () => {
     expect(() => parseLogic("{")).toThrow("Invalid --logic JSON")
   })
 
-  test("planned minutes, research mode and config are validated", () => {
+  test("planned minutes and config are validated", () => {
     expect(parsePlannedMinutes("15")).toBe(15)
     expect(() => parsePlannedMinutes("0")).toThrow()
     expect(() => parsePlannedMinutes("1.5")).toThrow()
-    expect(parseResearchMode("fgd")).toBe("fgd")
-    expect(() => parseResearchMode("survey")).toThrow()
     expect(parseConfigJson('{"advancedSettings":{"showProgress":true}}')).toEqual({ advancedSettings: { showProgress: true } })
     expect(() => parseConfigJson('"x"')).toThrow("--config must be a JSON object")
   })
@@ -119,20 +117,34 @@ describe("outline authoring commands", () => {
     })
   })
 
-  test("question update validates before uploading attachments", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mizzen-cli-test-"))
-    const file = join(dir, "a.png")
-    writeFileSync(file, Buffer.from([1]))
-    const outline = {
-      outline: [{ id: "sec", readableId: "S1", sectionTitle: "S", sectionType: "flat",
-        items: [{ id: "q1", readableId: "Q1", itemType: "question", questionType: "multiple_choice", text: "Pick" }] }],
-    }
-    responses.push({ body: outline })
-    await expect(
-      run("outline", "question", "update", "s1", "q1", "--follow-up", "light", "--attach", file),
-    ).rejects.toThrow("exit:1")
-    expect(calls).toHaveLength(1)
-    expect(path(calls[0])).toBe("/open/v1/interviews/s1/outline")
+  test("question update --time-budget alone is left to the server, without reading the outline", async () => {
+    responses.push({ body: { action: "updated" } })
+    await run("outline", "question", "update", "s1", "q1", "--time-budget", "5")
+    expect(calls.map((c) => [c.method, path(c), c.body])).toEqual([
+      ["PATCH", "/open/v1/interviews/s1/questions/q1", { timeBudget: 5 }],
+    ])
+  })
+
+  test("question add defaults open-ended follow-up to light, other types send none", async () => {
+    responses.push({ body: { action: "created" } }, { body: { action: "created" } })
+    await run("outline", "question", "add", "s1", "sec", "--text", "聊聊你的经历")
+    await run("outline", "question", "add", "s1", "sec", "--text", "选一个", "--type", "multiple_choice", "--options", "A,B")
+    expect(calls[0]?.body).toEqual({ text: "聊聊你的经历", itemType: "question", questionType: "open_ended", followUp: "light" })
+    expect((calls[1]?.body as Record<string, unknown>)["followUp"]).toBeUndefined()
+  })
+
+  test("outline edits that touch screening quotas list them and accept --confirm-quota-changes", async () => {
+    responses.push(
+      { status: 409, body: { error: { code: 409, type: "http_error", error_code: "QUOTA_CHANGE_CONFIRMATION_REQUIRED",
+        message: "QUOTA_CHANGE_CONFIRMATION_REQUIRED", removed_question_ids: ["q1"], rescale: false } } },
+      { body: { action: "deleted" } },
+    )
+    await expect(run("outline", "question", "delete", "s1", "q1")).rejects.toThrow("exit:1")
+    expect(stderr).toContain("Screening quotas that would be removed (question ids): q1")
+    expect(stderr).toContain("re-run the same command with --confirm-quota-changes")
+    await run("outline", "question", "delete", "s1", "q1", "--confirm-quota-changes")
+    expect(new URL(calls[0]!.url).search).toBe("")
+    expect(new URL(calls[1]!.url).searchParams.get("confirm_quota_changes")).toBe("true")
   })
 
   test("section add/update send instruction and planned minutes", async () => {
@@ -258,9 +270,9 @@ describe("interview lifecycle, collaboration link and credits", () => {
 
   test("update merges --config with mode flags and sends research mode", async () => {
     responses.push({ body: { slug: "s1", title: "T", status: "draft" } })
-    await run("interview", "update", "s1", "--research-mode", "fgd", "--mode", "video", "--config", '{"interviewMode":"text","faceDetection":true}')
+    await run("interview", "update", "s1", "--research-mode", "idi_live", "--mode", "video", "--config", '{"interviewMode":"text","faceDetection":true}')
     expect(calls[0]?.body).toEqual({
-      research_mode: "fgd",
+      research_mode: "idi_live",
       config: { interviewMode: "video", faceDetection: true },
     })
   })

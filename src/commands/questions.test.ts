@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
-  assertFollowUpSupported,
+  parseTimeBudget,
   buildQuestionDiscriminants,
   buildScaleConfig,
   buildSubmissionConfig,
@@ -9,7 +9,6 @@ import {
   findQuestionOptions,
   parseOptions,
   reorderOptions,
-  resolveQuestionType,
   updateOptionById,
   withStableOptionIds,
 } from "./questions"
@@ -109,7 +108,7 @@ describe("parseOptions", () => {
 describe("stable option edits", () => {
   test("reads options from the outline", () => {
     expect(findQuestion(outline, "question-id").questionType).toBe("multiple_choice")
-    expect(resolveQuestionType(findQuestion(outline, "statement-id"))).toBe("statement")
+    expect(findQuestion(outline, "statement-id").itemType).toBe("statement")
     expect(findQuestionOptions(outline, "question-id")).toEqual(options)
   })
 
@@ -131,27 +130,10 @@ describe("stable option edits", () => {
   })
 })
 
-describe("question follow-up", () => {
-  test("validates open-ended follow-up and rejects it for structured questions", () => {
-    expect(() => assertFollowUpSupported({ questionType: "open_ended", followUp: "heavy" })).not.toThrow()
-    expect(() => assertFollowUpSupported({ questionType: "open_ended", followUp: "timed", timeBudget: 5 })).not.toThrow()
-    expect(() => assertFollowUpSupported({ questionType: "open_ended", followUp: "timed" })).toThrow(
-      "requires --time-budget",
-    )
-    expect(() => assertFollowUpSupported({ questionType: "open_ended", followUp: "auto" })).toThrow(
-      "none, light, heavy, timed",
-    )
-    expect(() => assertFollowUpSupported({ questionType: "open_ended", followUp: "heavy", timeBudget: 5 })).toThrow(
-      "requires timed follow-up",
-    )
-    for (const questionType of ["multiple_choice", "scale", "submission", "cascading", "matrix", "ranking", "proportion"]) {
-      expect(() => assertFollowUpSupported({ questionType, followUp: "none" })).toThrow(
-        `Question type '${questionType}' does not support follow-up`,
-      )
-    }
-    expect(() => assertFollowUpSupported({ itemType: "statement", followUp: "none" })).toThrow(
-      "Question type 'statement' does not support follow-up",
-    )
+describe("time budget", () => {
+  test("parses minutes and leaves range checks to the server", () => {
+    expect(parseTimeBudget("0.5")).toBe(0.5)
+    expect(() => parseTimeBudget("abc")).toThrow("--time-budget must be a number")
   })
 })
 

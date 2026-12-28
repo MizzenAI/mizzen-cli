@@ -9,6 +9,8 @@ export interface Interview {
   closing_message: string | null
   allow_anonymous: boolean
   user_language: string
+  /** Absent on backends that predate research modes. */
+  research_mode?: string
   participant_count: number
   created_at: string | null
   published_at: string | null
@@ -150,6 +152,10 @@ export interface FgdRespondentSession {
   session_number: number
   status: string
   started_at: string | null
+}
+
+export interface FgdSession extends FgdRespondentSession {
+  respondent_count: number
 }
 
 export interface FgdRespondentRow {

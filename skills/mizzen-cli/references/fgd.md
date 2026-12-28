@@ -5,7 +5,7 @@
 ## Recommended Commands
 
 ```bash
-# 列出有受访者的场次（拿 Session ID）
+# 列出全部场次及受访者数（拿 Session ID）
 mizzen-cli fgd sessions <slug>
 
 # 全部受访者：所属场次 + AI 总结；--json 输出题目列与逐题整理答案

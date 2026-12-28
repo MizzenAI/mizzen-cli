@@ -76,11 +76,6 @@ export function mergeInterviewConfig(
   return { ...rawConfig, ...flagConfig }
 }
 
-export function parseResearchMode(raw: string): "idi" | "fgd" {
-  if (raw !== "idi" && raw !== "fgd") throw new Error("--research-mode must be idi or fgd")
-  return raw
-}
-
 type InterviewFieldOptions = {
   title?: string; externalTitle?: string; description?: string; background?: string; goal?: string;
   welcome?: string; closing?: string; language?: string; allowAnonymous?: boolean;
@@ -113,7 +108,8 @@ export function interviewFieldsPayload(opts: InterviewFieldOptions): Record<stri
   if (opts.availableLanguages) {
     body["availableLanguages"] = opts.availableLanguages.split(",").map(s => s.trim()).filter(Boolean)
   }
-  if (opts.researchMode) body["research_mode"] = parseResearchMode(opts.researchMode)
+  // The server validates the mode, so new modes work without a CLI release.
+  if (opts.researchMode) body["research_mode"] = opts.researchMode
   // Open API models accept field names (populate_by_name=True).
   // Sending source_language explicitly selects manual mode on the server.
   if (opts.sourceLanguage !== undefined) {
@@ -251,6 +247,7 @@ export function registerInterviewsCommand(program: Command): void {
         ["Background", data.background || "-"],
         ["Study Goal", data.study_goal || "-"],
         ["Language", data.user_language],
+        ["Research Mode", data.research_mode ?? "-"],
         ["Participants", String(data.participant_count)],
         ["Created", data.created_at?.slice(0, 10) ?? "-"],
         ["Published", data.published_at?.slice(0, 10) ?? "-"],
@@ -278,7 +275,7 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--talk-mode <mode>", "Talk mode: manual (push-to-talk), auto (voice-activated) (default: manual)")
     .option("--tts", "Enable AI text-to-speech")
     .option("--no-allow-anonymous", "Require respondent login")
-    .option("--research-mode <mode>", "Research mode: idi (1-on-1) or fgd (focus group)")
+    .option("--research-mode <mode>", "Research mode: idi (AI 1-on-1), fgd (focus group) or idi_live (human-moderated 1-on-1)")
     .option("--config <json>", "Extra raw interview settings merged into config (top-level keys replace existing ones)")
     .action(async (opts: InterviewCommandOptions & { title: string; language: string; allowAnonymous: boolean }) => {
       const client = getClient()
@@ -326,7 +323,7 @@ export function registerInterviewsCommand(program: Command): void {
     .option("--no-tts", "Disable AI text-to-speech")
     .option("--allow-anonymous", "Allow anonymous respondents")
     .option("--no-allow-anonymous", "Require respondent login")
-    .option("--research-mode <mode>", "Research mode: idi or fgd")
+    .option("--research-mode <mode>", "Research mode: idi, fgd or idi_live")
     .option("--config <json>", "Extra raw interview settings merged into config (top-level keys replace existing ones)")
     .action(async (slug: string, opts: InterviewCommandOptions) => {
       const client = getClient()

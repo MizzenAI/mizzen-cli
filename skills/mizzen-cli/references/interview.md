@@ -188,6 +188,8 @@ mizzen-cli interview publish <slug> --no-auto-translate
 
 配额调整：大纲改动影响已配置的配额（如删除了配额题选项）时，服务端返回 `QUOTA_CHANGE_CONFIRMATION_REQUIRED`（或预览过期时返回 `QUOTA_PREVIEW_STALE`）。CLI 会列出受影响的题目和 `quota_preview_token`，并以退出码 1 终止。**先把影响告知用户并获得确认**，再执行 `mizzen-cli interview publish <slug> --confirm-quota-changes <token>`。`QUOTA_PUBLISH_BLOCKED` 无法确认，须先修改大纲或配额。
 
+编辑大纲（`outline section update/delete`、`outline question update/delete`、`outline question option ...`）也可能返回 `QUOTA_CHANGE_CONFIRMATION_REQUIRED`：CLI 列出将被移除配额的题目 ID（不带 token）。同样先告知用户并获确认，再在原命令后加 `--confirm-quota-changes`（无参数）重跑。
+
 ## 复制、暂停与归档
 
 ```bash
@@ -202,6 +204,8 @@ mizzen-cli interview archive <slug>     # 归档
 ```bash
 # FGD（焦点小组）项目
 mizzen-cli interview create -t "新品座谈" --research-mode fgd
+# 真人主持的 1v1 深访（陪访）
+mizzen-cli interview create -t "用户深访" --research-mode idi_live
 # 其他设置用 --config 传原始 JSON，会合并进项目设置（顶层键整体替换，如 advancedSettings 需传完整对象）
 mizzen-cli interview update <slug> --config '{"advancedSettings":{"showProgress":true}}'
 ```
