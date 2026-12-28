@@ -40,13 +40,17 @@ export function loadApiKey(): string | null {
     return null
   }
 
+  // Fixed message: a JSON.parse error can quote file content, i.e. part of the key.
+  const invalid = new Error(`Invalid ${filePath}: expected {"api_key": "mk_..."}. Run: mizzen-cli auth set-key <your-api-key>`)
+  let parsed: unknown
   try {
-    const raw = readFileSync(filePath, "utf-8")
-    const parsed = JSON.parse(raw) as Credentials
-    return parsed.api_key ?? null
+    parsed = JSON.parse(readFileSync(filePath, "utf-8"))
   } catch {
-    return null
+    throw invalid
   }
+  const apiKey = typeof parsed === "object" && parsed !== null ? (parsed as Partial<Credentials>).api_key : undefined
+  if (typeof apiKey !== "string" || !apiKey) throw invalid
+  return apiKey
 }
 
 export function clearApiKey(): void {
@@ -54,10 +58,6 @@ export function clearApiKey(): void {
   if (existsSync(filePath)) {
     unlinkSync(filePath)
   }
-}
-
-export function isConfigured(): boolean {
-  return loadApiKey() !== null
 }
 
 export function maskApiKey(key: string): string {

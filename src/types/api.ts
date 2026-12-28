@@ -8,8 +8,6 @@ export interface Interview {
   welcome_message: string | null
   closing_message: string | null
   allow_anonymous: boolean
-  source_language?: string | null
-  source_language_mode?: "auto" | "manual"
   user_language: string
   participant_count: number
   created_at: string | null
@@ -62,20 +60,23 @@ export interface OutlineResponse {
   outline: OutlineSection[]
 }
 
-export interface Conversation {
+export interface ConversationListItem {
   readable_id: number
   participant_name: string | null
   status: string
   started_at: string | null
   ended_at: string | null
   duration_seconds: number | null
-  active_time_seconds: number | null
-  has_cleaned_data?: boolean
-  messages?: Message[]
+  active_time_seconds: number
+  has_cleaned_data: boolean
+}
+
+export interface Conversation extends Omit<ConversationListItem, "has_cleaned_data"> {
+  messages: Message[]
 }
 
 export interface ConversationListResponse {
-  items: Conversation[]
+  items: ConversationListItem[]
   total: number
   page: number
   size: number
@@ -109,14 +110,6 @@ export interface InterviewStats {
   completion_rate: number
   avg_active_time_seconds: number | null
   median_active_time_seconds: number | null
-}
-
-export interface InsightResponse {
-  id: string
-  interview_id: string
-  version: number
-  sections: unknown[]
-  created_at: string
 }
 
 export interface InterviewLanguages {

@@ -252,6 +252,8 @@ mizzen-cli interview publish <slug> --no-auto-translate
 
 `--no-auto-translate` 发送 `auto_translate: false`。收到 `TRANSLATIONS_INCOMPLETE` 时，CLI 显示各语言缺失段数并以退出码 1 终止。
 
+配额调整：大纲改动影响已配置的配额（如删除了配额题选项）时，服务端返回 `QUOTA_CHANGE_CONFIRMATION_REQUIRED`（或预览过期时返回 `QUOTA_PREVIEW_STALE`）。CLI 会列出受影响的题目和 `quota_preview_token`，并以退出码 1 终止。**先把影响告知用户并获得确认**，再执行 `mizzen-cli interview publish <slug> --confirm-quota-changes <token>`。`QUOTA_PUBLISH_BLOCKED` 无法确认，须先修改大纲或配额。
+
 <p align="center">
   <a href="https://mizzen.top">mizzen.top</a> · MIT License
 </p>

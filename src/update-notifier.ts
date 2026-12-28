@@ -28,7 +28,7 @@ function parseVersion(version: string): [number, number, number] | null {
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null
 }
 
-function isNewer(latest: string, current: string): boolean {
+export function isNewer(latest: string, current: string): boolean {
   const latestParts = parseVersion(latest)
   const currentParts = parseVersion(current)
   if (!latestParts || !currentParts) return false

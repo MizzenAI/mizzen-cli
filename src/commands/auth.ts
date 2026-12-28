@@ -1,7 +1,5 @@
 import { Command } from "commander"
 import { saveApiKey, loadApiKey, clearApiKey, maskApiKey } from "../auth"
-import { ApiError } from "../client"
-import { handleError } from "../errors"
 import { success, printKeyValue } from "../output"
 
 export function registerAuthCommand(program: Command): void {
@@ -13,10 +11,7 @@ export function registerAuthCommand(program: Command): void {
     .command("set-key <api-key>")
     .description("Save your API key")
     .action((apiKey: string) => {
-      if (!apiKey.startsWith("mk_")) {
-        handleError(new ApiError(0, "Invalid API key format. Key should start with 'mk_'"))
-      }
-
+      if (!apiKey.startsWith("mk_")) throw new Error("Invalid API key format. Key should start with 'mk_'")
       saveApiKey(apiKey)
       success(`API key saved: ${maskApiKey(apiKey)}`)
     })
@@ -26,15 +21,12 @@ export function registerAuthCommand(program: Command): void {
     .description("Show current authentication status")
     .action(() => {
       const key = loadApiKey()
-      if (key) {
-        printKeyValue([
-          ["Status", "Configured"],
-          ["API Key", maskApiKey(key)],
-          ["Source", process.env["MIZZEN_API_KEY"] ? "MIZZEN_API_KEY env var" : "~/.mizzen/credentials.json"],
-        ])
-      } else {
-        handleError(new ApiError(0, "No API key configured. Run: mizzen-cli auth set-key <your-api-key>"))
-      }
+      if (!key) throw new Error("No API key configured. Run: mizzen-cli auth set-key <your-api-key>")
+      printKeyValue([
+        ["Status", "Configured"],
+        ["API Key", maskApiKey(key)],
+        ["Source", process.env["MIZZEN_API_KEY"] ? "MIZZEN_API_KEY env var" : "~/.mizzen/credentials.json"],
+      ])
     })
 
   auth

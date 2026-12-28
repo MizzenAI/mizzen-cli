@@ -15,7 +15,7 @@ import { ConfigSchema } from "./types/config"
 describe("formatStructuredDetail", () => {
   test("renders option identity errors with their code and path", () => {
     expect(formatStructuredDetail({
-      code: "INVALID_OPTION_ID",
+      error_code: "INVALID_OPTION_ID",
       message: "New study guide options require UUID ids",
       path: "aiMetaInfo.studyGuideState.sections[0].items[0].options[1].id",
     })).toBe(
@@ -47,21 +47,32 @@ describe("formatStructuredDetail", () => {
 
 afterEach(() => mock.restore())
 
-test.each(["detail", "error"])("preserves structured %s fields on 409", async (envelope) => {
+async function requestError(body: unknown, status: number, init?: { text?: string }): Promise<ApiError> {
   spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
   spyOn(auth, "loadApiKey").mockReturnValue("test-key")
-  const details = { code: "TRANSLATIONS_INCOMPLETE", message: "Translations missing", incomplete: { en: 2 }, languages: [] }
-  spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ [envelope]: details }, { status: 409 }))
-  try {
-    await new MizzenClient().post("/interviews/study/publish")
-    throw new Error("Expected ApiError")
-  } catch (error) {
-    expect(error).toBeInstanceOf(ApiError)
-    expect((error as ApiError).status).toBe(409)
-    expect((error as ApiError).code).toBe("TRANSLATIONS_INCOMPLETE")
-    expect((error as ApiError).detail).toBe("TRANSLATIONS_INCOMPLETE: Translations missing")
-    expect((error as ApiError).details).toEqual(details)
-  }
+  spyOn(globalThis, "fetch").mockResolvedValue(
+    init?.text !== undefined ? new Response(init.text, { status }) : Response.json(body, { status }),
+  )
+  const error = await new MizzenClient().post("/interviews/study/publish").catch((err: unknown) => err)
+  expect(error).toBeInstanceOf(ApiError)
+  return error as ApiError
+}
+
+test("renders 422 field errors from error.details", async () => {
+  const error = await requestError({
+    error: {
+      code: 422, type: "validation_error", error_code: "VALIDATION_ERROR", message: "Request validation failed",
+      details: [{ type: "missing", loc: ["body", "title"], msg: "Field required" }, { loc: ["query", "page"], msg: "Input should be > 0" }],
+    },
+  }, 422)
+  expect(error.code).toBe("VALIDATION_ERROR")
+  expect(error.detail).toBe("VALIDATION_ERROR: Request validation failed (title: Field required; query.page: Input should be > 0)")
+})
+
+test("keeps Starlette routing errors and non-JSON bodies readable", async () => {
+  expect((await requestError({ detail: "Not Found" }, 404)).detail).toBe("Not Found")
+  mock.restore()
+  expect((await requestError(undefined, 502, { text: "Bad Gateway from proxy\n" })).detail).toBe("Bad Gateway from proxy")
 })
 
 test("extracts error_code and structured detail from backend-api http_exception_handler envelope", async () => {
@@ -181,11 +192,11 @@ describe("MizzenClient query params, SSE, and binary responses", () => {
     }
   })
 
-  test("postSse unwraps backend error envelope { error: { code, error_code, message } }", async () => {
+  test("postSse maps a raw `code` in the stream error detail to error_code", async () => {
     spyOn(config, "loadConfig").mockReturnValue(ConfigSchema.parse({}))
     spyOn(auth, "loadApiKey").mockReturnValue("test-key")
     const stream = sseStreamFromChunks([
-      'event: error\ndata: {"error":{"code":409,"error_code":"persona_turn_in_progress","message":"Turn already running"}}\n\n',
+      'event: error\ndata: {"status":409,"detail":{"code":"persona_turn_in_progress","message":"Turn already running"}}\n\n',
     ])
     spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status: 200 }))
 
