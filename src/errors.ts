@@ -87,16 +87,25 @@ export function publishValidationDetails(details: unknown): string {
 
 type QuotaImpact = { question_text?: string; message?: string; blocking?: boolean }
 
-/** Render QUOTA_* publish 409s: list the impacts and, when confirmable, how to confirm them. */
+/**
+ * Render QUOTA_* 409s. Publish lists `quota_impacts` with a `quota_preview_token`; outline edits list
+ * `removed_question_ids` / `rescale` and are confirmed with the boolean `--confirm-quota-changes` flag.
+ */
 export function quotaDetails(err: ApiError): string {
   if (!err.code?.startsWith("QUOTA_")) return ""
   const details = err.details ?? {}
   const impacts = Array.isArray(details["quota_impacts"]) ? details["quota_impacts"] as QuotaImpact[] : []
   const lines = impacts.map((impact) =>
     `- ${impact.blocking ? "[blocking] " : ""}${impact.question_text ?? "-"}: ${impact.message ?? ""}`)
+  const removed = Array.isArray(details["removed_question_ids"]) ? details["removed_question_ids"] as string[] : []
+  // Outline edits carry removed_question_ids instead of publish's quota_impacts; show one, not both.
+  if (impacts.length === 0 && removed.length > 0) lines.push(`Screening quotas that would be removed (question ids): ${removed.join(", ")}`)
+  if (details["rescale"] === true) lines.push("Quota limits would be rescaled to the new response limit.")
   const token = details["quota_preview_token"]
   if (err.code !== "QUOTA_PUBLISH_BLOCKED" && typeof token === "string" && token) {
     lines.push(`Review the changes above, then confirm with: --confirm-quota-changes ${token}`)
+  } else if (err.code === "QUOTA_CHANGE_CONFIRMATION_REQUIRED") {
+    lines.push("Review the changes above, then re-run the same command with --confirm-quota-changes.")
   } else if (err.code === "QUOTA_PREVIEW_STALE") {
     lines.push("The confirmed preview is out of date. Check the outline, then re-run publish without --confirm-quota-changes: "
       + "it lists any remaining quota changes, or publishes directly if none are left.")

@@ -98,45 +98,10 @@ export function withStableOptionIds(body: Record<string, unknown>): Record<strin
   }
 }
 
-export function resolveQuestionType(
-  item: { itemType?: unknown; questionType?: unknown },
-  fallback = "open_ended",
-): string {
-  return item.itemType === "statement"
-    ? "statement"
-    : typeof item.questionType === "string"
-      ? item.questionType
-      : fallback
-}
-
-export function assertFollowUpSupported(body: Record<string, unknown>, currentQuestionType = "open_ended"): void {
-  if (!Object.hasOwn(body, "followUp") && !Object.hasOwn(body, "timeBudget")) return
-
-  const questionType = resolveQuestionType(body, currentQuestionType)
-  if (questionType !== "open_ended") {
-    throw new Error(`Question type '${questionType}' does not support follow-up`)
-  }
-
-  const followUp = body["followUp"]
-  if (typeof followUp !== "string" || !["none", "light", "heavy", "timed"].includes(followUp)) {
-    throw new Error("Follow-up must be one of: none, light, heavy, timed")
-  }
-
-  const hasTimeBudget = Object.hasOwn(body, "timeBudget")
-  if (followUp === "timed" && !hasTimeBudget) {
-    throw new Error("Timed follow-up requires --time-budget")
-  }
-  if (followUp !== "timed" && hasTimeBudget) {
-    throw new Error("Time budget requires timed follow-up")
-  }
-  if (hasTimeBudget) body["timeBudget"] = parseTimeBudget(body["timeBudget"])
-}
-
-export function parseTimeBudget(raw: unknown): number {
-  const value = typeof raw === "number" || typeof raw === "string" ? Number(raw) : Number.NaN
-  if (!Number.isFinite(value) || value < 0.1 || value > 60) {
-    throw new Error("Time budget must be between 0.1 and 60 minutes")
-  }
+/** --time-budget value in minutes; range and follow-up rules are validated by the server. */
+export function parseTimeBudget(raw: string): number {
+  const value = Number(raw)
+  if (!Number.isFinite(value)) throw new Error("--time-budget must be a number (minutes)")
   return value
 }
 
@@ -273,8 +238,19 @@ async function getQuestionOptions(slug: string, questionId: string): Promise<Stu
   return findQuestionOptions(outline, questionId)
 }
 
-async function saveQuestionOptions(slug: string, questionId: string, options: StudyGuideOption[]): Promise<unknown> {
-  return getClient().patch(`/interviews/${slug}/questions/${questionId}`, { options })
+type QuotaConfirmOptions = { confirmQuotaChanges?: boolean }
+
+const CONFIRM_QUOTA_HELP = "Confirm screening quota changes this edit causes (listed by a previous attempt)"
+
+/** Outline edits that change quota questions are rejected until the caller confirms them. */
+function quotaParams(opts: QuotaConfirmOptions): { params: { confirm_quota_changes?: boolean } } {
+  return { params: opts.confirmQuotaChanges ? { confirm_quota_changes: true } : {} }
+}
+
+async function saveQuestionOptions(
+  slug: string, questionId: string, options: StudyGuideOption[], opts: QuotaConfirmOptions,
+): Promise<unknown> {
+  return getClient().patch(`/interviews/${slug}/questions/${questionId}`, { options }, quotaParams(opts))
 }
 
 export function registerOutlineCommand(program: Command): void {
@@ -374,7 +350,8 @@ export function registerOutlineCommand(program: Command): void {
     .option("--clear-instruction", "Remove the section instruction")
     .option("--planned-minutes <n>", "New planned minutes (FGD only, 1-240)")
     .option("--clear-planned-minutes", "Remove the planned minutes")
-    .action(async (slug: string, sectionId: string, opts: {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, sectionId: string, opts: QuotaConfirmOptions & {
       title?: string; type?: string; description?: string; instruction?: string; clearInstruction?: boolean;
       plannedMinutes?: string; clearPlannedMinutes?: boolean
     }) => {
@@ -394,7 +371,7 @@ export function registerOutlineCommand(program: Command): void {
       if (opts.plannedMinutes !== undefined) body["plannedMinutes"] = parsePlannedMinutes(opts.plannedMinutes)
       if (opts.clearPlannedMinutes) body["plannedMinutes"] = null
 
-      const data = await client.patch(`/interviews/${slug}/sections/${sectionId}`, body)
+      const data = await client.patch(`/interviews/${slug}/sections/${sectionId}`, body, quotaParams(opts))
       success("Section updated")
       printJsonDocument(data)
     })
@@ -402,9 +379,10 @@ export function registerOutlineCommand(program: Command): void {
   section
     .command("delete <slug> <section-id>")
     .description("Delete a section and all its questions")
-    .action(async (slug: string, sectionId: string) => {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, sectionId: string, opts: QuotaConfirmOptions) => {
       const client = getClient()
-      await client.delete(`/interviews/${slug}/sections/${sectionId}`)
+      await client.delete(`/interviews/${slug}/sections/${sectionId}`, quotaParams(opts))
       success("Section deleted")
     })
 
@@ -430,7 +408,7 @@ export function registerOutlineCommand(program: Command): void {
     .description("Add a question to a section")
     .option("--text <text>", "Question text (required unless --payload is used)")
     .option("--type <type>", "Question type: open_ended, multiple_choice, scale, submission, cascading, matrix, ranking, proportion, statement", "open_ended")
-    .option("--follow-up <level>", "Follow-up for open-ended questions: none, light, heavy, timed")
+    .option("--follow-up <level>", "Follow-up for open-ended questions: none, light, heavy, timed (default: light, or timed with --time-budget; deep interviews require timed)")
     .option("--time-budget <minutes>", "Time budget for timed follow-up (0.1-60 minutes)")
     .option("--options <opts>", "Comma-separated options; UUIDs are generated automatically (e.g. +全职,-学生,其他)")
     .option("--multi-select", "Allow multiple selections (for multiple_choice)")
@@ -466,8 +444,12 @@ export function registerOutlineCommand(program: Command): void {
           text: opts.text,
           ...buildQuestionDiscriminants(opts.type),
         }
-        if (opts.followUp) body["followUp"] = opts.followUp
-        if (opts.timeBudget !== undefined) body["timeBudget"] = opts.timeBudget
+        // The server requires followUp on open-ended questions: --time-budget implies timed,
+        // otherwise use the web editor's IDI default. Deep interviews only accept timed.
+        const followUp = opts.followUp
+          ?? (opts.type === "open_ended" ? (opts.timeBudget !== undefined ? "timed" : "light") : undefined)
+        if (followUp) body["followUp"] = followUp
+        if (opts.timeBudget !== undefined) body["timeBudget"] = parseTimeBudget(opts.timeBudget)
         if (opts.options) body["options"] = parseOptions(opts.options)
         if (opts.multiSelect) body["multiSelect"] = true
         if (opts.type === "scale") body["scaleConfig"] = buildScaleConfig(opts, true)
@@ -477,8 +459,6 @@ export function registerOutlineCommand(program: Command): void {
         if (opts.logic) body["conditionalLogic"] = parseLogic(opts.logic)
         if (opts.after) body["after"] = opts.after
       }
-
-      assertFollowUpSupported(body)
 
       let data = await client.post<{ question?: { id: string } }>(
         `/interviews/${slug}/sections/${sectionId}/questions`,
@@ -512,7 +492,8 @@ export function registerOutlineCommand(program: Command): void {
     .option("--clear-logic", "Remove all conditional logic from the question")
     .option("--attach <files...>", "Upload and append media (jpg/png/webp/mp4/pdf) to the question")
     .option("--payload <json>", "Raw JSON body (overrides all other options except --attach)")
-    .action(async (slug: string, questionId: string, opts: {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, questionId: string, opts: QuotaConfirmOptions & {
       text?: string; type?: string; followUp?: string; timeBudget?: string; options?: string;
       multiSelect?: boolean; minLabel?: string; maxLabel?: string; minValue?: string; maxValue?: string;
       instructions?: string; logic?: string; clearLogic?: boolean; attach?: string[]; payload?: string
@@ -532,7 +513,7 @@ export function registerOutlineCommand(program: Command): void {
           Object.assign(body, buildQuestionDiscriminants(opts.type))
         }
         if (opts.followUp) body["followUp"] = opts.followUp
-        if (opts.timeBudget !== undefined) body["timeBudget"] = opts.timeBudget
+        if (opts.timeBudget !== undefined) body["timeBudget"] = parseTimeBudget(opts.timeBudget)
         if (opts.options) body["options"] = parseOptions(opts.options)
         if (opts.multiSelect !== undefined) body["multiSelect"] = opts.multiSelect
         const scaleConfig = buildScaleConfig(opts)
@@ -543,28 +524,17 @@ export function registerOutlineCommand(program: Command): void {
         if (opts.clearLogic) body["conditionalLogic"] = null
       }
 
-      const needsFollowUpCheck = Object.hasOwn(body, "followUp") || Object.hasOwn(body, "timeBudget")
-      const needsScaleMerge = !opts.payload && body["scaleConfig"] !== undefined
-      const needsCurrent = needsFollowUpCheck || needsScaleMerge
-      const current = needsCurrent
-        ? findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
-        : undefined
-
-      // Validate everything before uploading, so a rejected update leaves no orphan files.
-      if (needsFollowUpCheck) {
-        assertFollowUpSupported(body, resolveQuestionType(current!))
-      }
-      if (needsScaleMerge) {
-        body["scaleConfig"] = mergeScaleValueLabels(
-          body["scaleConfig"] as Record<string, unknown>,
-          current!.scaleConfig,
-        )
+      // Keep FGD per-value scale labels set in the web editor when flags change the endpoints.
+      if (!opts.payload && body["scaleConfig"] !== undefined) {
+        const current = findQuestion(await client.get<OutlineResponse>(`/interviews/${slug}/outline`), questionId)
+        body["scaleConfig"] = mergeScaleValueLabels(body["scaleConfig"] as Record<string, unknown>, current.scaleConfig)
       }
       let data: unknown
       if (Object.keys(body).length > 0) {
         data = await client.patch(
           `/interviews/${slug}/questions/${questionId}`,
           withStableOptionIds(body),
+          quotaParams(opts),
         )
       }
       if (opts.attach?.length) {
@@ -578,9 +548,10 @@ export function registerOutlineCommand(program: Command): void {
   question
     .command("delete <slug> <question-id>")
     .description("Delete a question")
-    .action(async (slug: string, questionId: string) => {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, questionId: string, opts: QuotaConfirmOptions) => {
       const client = getClient()
-      await client.delete(`/interviews/${slug}/questions/${questionId}`)
+      await client.delete(`/interviews/${slug}/questions/${questionId}`, quotaParams(opts))
       success("Question deleted")
     })
 
@@ -604,7 +575,8 @@ export function registerOutlineCommand(program: Command): void {
     .description("Add an option with a new UUID")
     .requiredOption("--text <text>", "Option text")
     .option("--status <status>", "Option status: approve, reject, neutral")
-    .action(async (slug: string, questionId: string, opts: { text: string; status?: string }) => {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, questionId: string, opts: QuotaConfirmOptions & { text: string; status?: string }) => {
       const options = await getQuestionOptions(slug, questionId)
       const status = parseStatus(opts.status)
       const nextOption: StudyGuideOptionValue = {
@@ -612,7 +584,7 @@ export function registerOutlineCommand(program: Command): void {
         text: opts.text,
         ...(status ? { status } : {}),
       }
-      const data = await saveQuestionOptions(slug, questionId, [...options, nextOption])
+      const data = await saveQuestionOptions(slug, questionId, [...options, nextOption], opts)
       success(`Option added: ${nextOption.id}`)
       printJsonDocument(data)
     })
@@ -622,7 +594,8 @@ export function registerOutlineCommand(program: Command): void {
     .description("Update an option without changing its UUID")
     .option("--text <text>", "New option text")
     .option("--status <status>", "New status: approve, reject, neutral")
-    .action(async (slug: string, questionId: string, optionId: string, opts: { text?: string; status?: string }) => {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, questionId: string, optionId: string, opts: QuotaConfirmOptions & { text?: string; status?: string }) => {
       if (opts.text === undefined && opts.status === undefined) {
         throw new Error("Provide --text or --status")
       }
@@ -630,7 +603,7 @@ export function registerOutlineCommand(program: Command): void {
       const data = await saveQuestionOptions(slug, questionId, updateOptionById(options, optionId, {
         ...(opts.text !== undefined ? { text: opts.text } : {}),
         ...(opts.status !== undefined ? { status: parseStatus(opts.status) } : {}),
-      }))
+      }), opts)
       success(`Option updated: ${optionId}`)
       printJsonDocument(data)
     })
@@ -638,9 +611,10 @@ export function registerOutlineCommand(program: Command): void {
   option
     .command("delete <slug> <question-id> <option-id>")
     .description("Delete an option by UUID")
-    .action(async (slug: string, questionId: string, optionId: string) => {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, questionId: string, optionId: string, opts: QuotaConfirmOptions) => {
       const options = await getQuestionOptions(slug, questionId)
-      const data = await saveQuestionOptions(slug, questionId, deleteOptionById(options, optionId))
+      const data = await saveQuestionOptions(slug, questionId, deleteOptionById(options, optionId), opts)
       success(`Option deleted: ${optionId}`)
       printJsonDocument(data)
     })
@@ -649,9 +623,10 @@ export function registerOutlineCommand(program: Command): void {
     .command("reorder <slug> <question-id>")
     .description("Reorder options without changing their UUIDs")
     .argument("<option-ids...>", "Every option UUID in the desired order")
-    .action(async (slug: string, questionId: string, optionIds: string[]) => {
+    .option("--confirm-quota-changes", CONFIRM_QUOTA_HELP)
+    .action(async (slug: string, questionId: string, optionIds: string[], opts: QuotaConfirmOptions) => {
       const options = await getQuestionOptions(slug, questionId)
-      const data = await saveQuestionOptions(slug, questionId, reorderOptions(options, optionIds))
+      const data = await saveQuestionOptions(slug, questionId, reorderOptions(options, optionIds), opts)
       success("Options reordered")
       printJsonDocument(data)
     })
