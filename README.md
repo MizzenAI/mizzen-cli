@@ -90,6 +90,8 @@ mizzen-cli interview share <slug>
 # 查看对话数据
 mizzen-cli conversation list <slug>
 mizzen-cli conversation transcript <slug> 1
+mizzen-cli fgd sessions <slug>
+mizzen-cli fgd transcript <slug> <session_id>
 
 # 生成洞察报告
 mizzen-cli insight generate <slug>
@@ -212,6 +214,7 @@ skills/mizzen-cli/
     interview.md                     # 访谈管理 CLI 命令参考
     outline.md                       # 大纲/题目 CLI 命令参考
     conversation.md                  # 对话数据 CLI 命令参考
+    fgd.md                           # 焦点小组数据 CLI 命令参考
     insight.md                       # 洞察报告 CLI 命令参考
     persona.md                       # Persona 全生命周期 CLI 命令参考
     auth-config.md                   # 认证与配置 CLI 命令参考
