@@ -109,7 +109,7 @@ export function interviewFieldsPayload(opts: InterviewFieldOptions): Record<stri
     body["availableLanguages"] = opts.availableLanguages.split(",").map(s => s.trim()).filter(Boolean)
   }
   // The server validates the mode, so new modes work without a CLI release.
-  if (opts.researchMode) body["research_mode"] = opts.researchMode
+  if (opts.researchMode !== undefined) body["research_mode"] = opts.researchMode
   // Open API models accept field names (populate_by_name=True).
   // Sending source_language explicitly selects manual mode on the server.
   if (opts.sourceLanguage !== undefined) {

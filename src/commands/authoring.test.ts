@@ -293,6 +293,12 @@ describe("interview lifecycle, collaboration link and credits", () => {
     })
   })
 
+  test("an explicit empty --research-mode is sent so the server rejects it", async () => {
+    responses.push({ status: 422, body: { error: { code: 422, type: "validation_error", error_code: "VALIDATION_ERROR", message: "Invalid research_mode" } } })
+    await expect(run("interview", "update", "s1", "--research-mode", "")).rejects.toThrow("exit:1")
+    expect(calls[0]?.body).toEqual({ research_mode: "" })
+  })
+
   test("collab set enables with edit permission and prints link", async () => {
     responses.push({
       body: { configured: true, enabled: true, permission: "edit", url: "https://mizzen.top/interview/s1/join?ct=x", password: "123456" },
